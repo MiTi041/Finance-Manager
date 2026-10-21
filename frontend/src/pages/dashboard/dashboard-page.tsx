@@ -50,6 +50,7 @@ import { WeekdayChart } from "./components/weekday-chart";
 import { AccountDistributionChart } from "./components/account-distribution-chart";
 import { BucketsByAccount } from "./components/buckets-by-account";
 import { AnalyticsCharts } from "./components/analytics-charts";
+import { DailySpendingHeatmap } from "./components/daily-spending-heatmap";
 import { fetchAllocationStatus, type AllocationStatus } from "@/lib/allocation";
 import { groupBucketsByAccount } from "@/lib/buckets-by-account";
 import { DashboardSkeleton } from "./components/dashboard-skeleton";
@@ -115,6 +116,33 @@ export default function DashboardPage() {
   }, []);
 
   const dateFooter = useMemo(() => computeDateFooter(dateFilter), [dateFilter]);
+
+  const dashboardTransactions = useMemo(
+    () => transactions.filter((transaction) => !transaction.technisch.isKontotransfer),
+    [transactions],
+  );
+  const dashboardAllTransactions = useMemo(
+    () => allTransactions.filter((transaction) => !transaction.technisch.isKontotransfer),
+    [allTransactions],
+  );
+  const transferTotals = useMemo(
+    () =>
+      transactions.reduce(
+        (totals, transaction) => {
+          if (!transaction.technisch.isKontotransfer) return totals;
+          if (transaction.betrag.wert > 0 && !transaction.technisch.isRefund) {
+            totals.incomes += transaction.betrag.wert;
+          } else if (transaction.betrag.wert < 0) {
+            totals.expenses += Math.abs(transaction.betrag.wert) - transaction.betrag.refundTotal;
+          }
+          return totals;
+        },
+        { incomes: 0, expenses: 0 },
+      ),
+    [transactions],
+  );
+  const dashboardIncomes = incomes - transferTotals.incomes;
+  const dashboardExpenses = expenses - transferTotals.expenses;
 
   const bucketGroups = useMemo(() => {
     if (!allocationStatus) return [];
@@ -346,7 +374,7 @@ export default function DashboardPage() {
             />
             <StatCard
               title="Einnahmen"
-              value={incomes}
+              value={dashboardIncomes}
               valueFormat={{ style: "currency", currency: "EUR" }}
               valueLocales="de-DE"
               accent="#00d4a1"
@@ -355,7 +383,7 @@ export default function DashboardPage() {
             />
             <StatCard
               title="Ausgaben"
-              value={-expenses}
+              value={-dashboardExpenses}
               valueFormat={{ style: "currency", currency: "EUR" }}
               valueLocales="de-DE"
               accent="#ff5c6c"
@@ -397,12 +425,14 @@ export default function DashboardPage() {
             </>
           )}
 
+          <DailySpendingHeatmap transactions={dashboardAllTransactions} />
+
           {transactions.length > 0 && (
             <>
-              <MonthlyChart transactions={transactions} />
-              <WeekdayChart transactions={transactions} />
-              <SavingsRateChart transactions={transactions} />
-              <AnalyticsCharts transactions={transactions} dateFooter={dateFooter} />
+              <MonthlyChart transactions={dashboardTransactions} />
+              <WeekdayChart transactions={dashboardTransactions} />
+              <SavingsRateChart transactions={dashboardTransactions} />
+              <AnalyticsCharts transactions={dashboardTransactions} dateFooter={dateFooter} />
             </>
           )}
         </>

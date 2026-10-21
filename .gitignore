@@ -29,6 +29,7 @@ release.sh
 electron-builder-logs.txt
 
 coverage/
+test-results/
 
 .pnpm-debug.log*
 npm-debug.log*
@@ -65,6 +66,9 @@ env/
 # Python build artifacts
 *.exe
 *.bin
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
 
 .fints_state
 **/.fints_state
