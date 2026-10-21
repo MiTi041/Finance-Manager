@@ -123,6 +123,15 @@ class SubscriptionService:
             to_date=to_date,
         )
 
+        with get_connection() as connection:
+            excluded_ids = {
+                row["transaction_id"]
+                for row in connection.execute(
+                    "SELECT transaction_id FROM subscription_transaction_exclusions"
+                ).fetchall()
+            }
+        transactions = [t for t in transactions if t["id"] not in excluded_ids]
+
         # ponytail: income and expenses both cluster; kept apart by sign in the grouping key
         bookings = [t for t in transactions if t.get("amount", 0) != 0]
 

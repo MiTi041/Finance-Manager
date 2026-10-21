@@ -53,6 +53,7 @@ type Props = {
   onRestoreSubscription?: (identityId: number) => Promise<void>;
   onReactivateSubscription?: (identityId: number) => Promise<void>;
   onTransactionClick?: (tx: SubscriptionTransaction) => void;
+  onExcludeTransaction?: (tx: SubscriptionTransaction) => Promise<void>;
 };
 
 export function SubscriptionRow({
@@ -68,6 +69,7 @@ export function SubscriptionRow({
   onRestoreSubscription,
   onReactivateSubscription,
   onTransactionClick,
+  onExcludeTransaction,
 }: Props) {
   const hasOverride =
     subscription._counterpartyName !== undefined &&
@@ -628,6 +630,20 @@ export function SubscriptionRow({
                           >
                             {formatAmount(t.amount)}
                           </span>
+                          {onExcludeTransaction ? (
+                            <button
+                              type="button"
+                              aria-label="Transaktion aus diesem Abonnement entfernen"
+                              title="Aus Abonnement entfernen"
+                              className="rounded p-1 text-muted-foreground opacity-0 hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void onExcludeTransaction(t);
+                              }}
+                            >
+                              <X className="size-3.5" />
+                            </button>
+                          ) : null}
                         </span>
                       </div>
                     ))}

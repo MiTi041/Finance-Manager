@@ -99,6 +99,13 @@ export async function deleteSubscriptionIdentity(identityId: number): Promise<vo
   await parseJsonResponse(response);
 }
 
+export async function excludeSubscriptionTransaction(transactionId: number): Promise<void> {
+  const response = await fetch(`${getApiBaseUrl()}/db/subscriptions/transactions/${transactionId}`, {
+    method: "DELETE",
+  });
+  await parseJsonResponse(response);
+}
+
 export async function listSubscriptionIdentities(): Promise<{
   count: number;
   identities: SubscriptionIdentity[];

@@ -424,6 +424,18 @@ def create_subscription_identities_table(connection: sqlite3.Connection) -> None
     )
 
 
+def create_subscription_transaction_exclusions_table(connection: sqlite3.Connection) -> None:
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS subscription_transaction_exclusions (
+            transaction_id INTEGER PRIMARY KEY,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (transaction_id) REFERENCES umsaetze (id) ON DELETE CASCADE
+        )
+        """
+    )
+
+
 def create_allocation_buckets_table(connection: sqlite3.Connection) -> None:
     connection.execute("""
         CREATE TABLE IF NOT EXISTS allocation_buckets (
@@ -680,6 +692,7 @@ def initialize_database(connection: sqlite3.Connection) -> None:
 
     create_belege_table(connection)
     create_subscription_identities_table(connection)
+    create_subscription_transaction_exclusions_table(connection)
     migrate_subscription_identities(connection)
     create_app_settings_table(connection)
     create_allocation_buckets_table(connection)

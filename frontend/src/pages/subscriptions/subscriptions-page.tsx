@@ -16,6 +16,7 @@ import { VirtualizedList, type VirtualizedListRef } from "@/components/virtualiz
 import {
   createSubscriptionIdentity,
   deleteSubscriptionIdentity,
+  excludeSubscriptionTransaction,
   fetchChartSubscriptions,
   listSubscriptionIdentities,
   updateSubscriptionIdentity,
@@ -119,6 +120,17 @@ export default function SubscriptionsPage() {
       .catch(() => {})
       .finally(() => setChartLoading(false));
   }, []);
+
+  const handleExcludeTransaction = useCallback(async (tx: { id: number }) => {
+    try {
+      await excludeSubscriptionTransaction(tx.id);
+      await reload();
+      refreshChart();
+      toast.success("Transaktion aus dem Abonnement entfernt");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Transaktion konnte nicht entfernt werden");
+    }
+  }, [reload, refreshChart]);
 
   useEffect(() => {
     refreshChart();
@@ -552,6 +564,7 @@ export default function SubscriptionsPage() {
                 onTransactionClick={(tx) =>
                   handleTransactionClick(tx.date, tx.amount < 0 ? "expense" : "income")
                 }
+                onExcludeTransaction={handleExcludeTransaction}
               />
             );
           }}

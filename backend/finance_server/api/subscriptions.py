@@ -2,12 +2,32 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Path as ApiPath
+
+from finance_server.core.database import get_connection
 
 from finance_server.services.subscription_service import SubscriptionService
 from finance_server.api.deps import get_subscription_service
 
 router = APIRouter()
+
+
+@router.delete("/db/subscriptions/transactions/{transaction_id}")
+def exclude_subscription_transaction(
+    transaction_id: int = ApiPath(..., ge=1),
+) -> dict[str, int]:
+    with get_connection() as connection:
+        exists = connection.execute(
+            "SELECT 1 FROM umsaetze WHERE id = ?", (transaction_id,)
+        ).fetchone()
+        if not exists:
+            from fastapi import HTTPException
+            raise HTTPException(status_code=404, detail="Transaktion nicht gefunden")
+        connection.execute(
+            "INSERT OR IGNORE INTO subscription_transaction_exclusions (transaction_id) VALUES (?)",
+            (transaction_id,),
+        )
+    return {"excluded": transaction_id}
 
 
 @router.get("/db/subscriptions")
