@@ -1,7 +1,10 @@
 "use client";
 
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   FINTS_SYNC_REQUEST_EVENT,
   FINTS_SYNC_STATUS_EVENT,
@@ -13,7 +16,7 @@ import { fetchLatestDbTransaction } from "@/lib/transactions";
 import { fetchBankCredentials } from "@/lib/bank/credentials";
 import { readActiveAccountIban } from "@/lib/bank/active-storage";
 import { normalizeIban } from "@/lib/iban";
-import { importFromFintsServer, LoginFailedError, RateLimitError } from "@/lib/upload-helper";
+import { importFromFintsServer, LoginFailedError, RateLimitError, TanCancelledError } from "@/lib/upload-helper";
 import { getErrorMessage } from "@/lib/utils/error";
 import { dispatchRefresh } from "@/lib/refresh-store";
 import {
@@ -49,6 +52,36 @@ declare global {
 }
 
 export default function FintsAutoSync() {
+  const [tanChallenge, setTanChallenge] = useState<string | null>(null);
+  const [tanValue, setTanValue] = useState("");
+  const [tanDigits, setTanDigits] = useState<string[]>(Array(9).fill(""));
+  const [tanBankName, setTanBankName] = useState("deiner Bank");
+  const tanResolver = useRef<((value: string) => void) | null>(null);
+  const tanInputs = useRef<Array<HTMLInputElement | null>>([]);
+  const isConsorsTan = tanBankName.toLowerCase().includes("consorsbank");
+  const requestTan = (challenge: string | null, bankName: string) => new Promise<string>((resolve) => {
+    setTanValue("");
+    setTanDigits(Array(9).fill(""));
+    setTanBankName(bankName);
+    setTanChallenge(challenge || "Bitte generiere eine TAN mit deiner Banking-App oder deinem TAN-Generator.");
+    tanResolver.current = resolve;
+  });
+  const submitTan = () => {
+    const resolve = tanResolver.current;
+    const value = isConsorsTan ? tanDigits.join("") : tanValue.trim();
+    if (!resolve || !value || (isConsorsTan && value.length !== 9)) return;
+    tanResolver.current = null;
+    setTanChallenge(null);
+    resolve(value);
+  };
+  const cancelTan = () => {
+    const resolve = tanResolver.current;
+    if (!resolve) return;
+    tanResolver.current = null;
+    setTanChallenge(null);
+    resolve("");
+  };
+
   useEffect(() => {
     const runSync = async (source: FintsSyncSource, scope?: string) => {
       if (window.__fintsSyncInProgress) return;
@@ -84,6 +117,8 @@ export default function FintsAutoSync() {
                 return;
               }
             },
+            undefined,
+            requestTan,
           );
           rememberSyncRun(daysToSync);
         } else {
@@ -146,10 +181,18 @@ export default function FintsAutoSync() {
                     return;
                   }
                 },
-                { scope: bank.scope },
+                {
+                  scope: bank.scope,
+                  bankName:
+                    bank.bank_key === "consorsbank"
+                      ? "Consorsbank"
+                      : bank.bank_name || bank.account_name || bank.scope,
+                },
+                requestTan,
               );
               rememberSyncRun(daysToSync, bank.scope);
             } catch (error) {
+              if (error instanceof TanCancelledError) break;
               console.error(`Sync fehlgeschlagen für ${bankLabel}`, error);
               if (error instanceof RateLimitError) {
                 toast.error(error.message);
@@ -165,7 +208,9 @@ export default function FintsAutoSync() {
 
         dispatchRefresh();
       } catch (error) {
-        if (error instanceof RateLimitError) {
+        if (error instanceof TanCancelledError) {
+          // Der manuelle Sync wurde im TAN-Dialog abgebrochen.
+        } else if (error instanceof RateLimitError) {
           toast.error(error.message);
         } else {
           toast.error(`Sync fehlgeschlagen: ${getErrorMessage(error)}`);
@@ -207,7 +252,87 @@ export default function FintsAutoSync() {
     };
   }, []);
 
-  return null;
+  return (
+    <Dialog open={tanChallenge !== null} onOpenChange={(open) => !open && cancelTan()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>{tanBankName}: TAN erforderlich</DialogTitle>
+          <DialogDescription>
+            {isConsorsTan
+              ? `Gib die 9-stellige TAN für ${tanBankName} ein.`
+              : `Gib die TAN für ${tanBankName} ein.`}
+            {tanChallenge && ` ${tanChallenge}`}
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={(event) => { event.preventDefault(); submitTan(); }} className="space-y-4">
+          {isConsorsTan ? (
+            <div className="flex justify-center gap-2" aria-label="Neunstellige Consorsbank-TAN">
+              {Array.from({ length: 9 }, (_, index) => (
+                <Input
+                  key={index}
+                  ref={(element) => { tanInputs.current[index] = element; }}
+                  value={tanDigits[index]}
+                  onChange={(event) => {
+                    const digits = event.target.value.replace(/\D/g, "");
+                    if (!digits) return;
+                    const next = [...tanDigits];
+                    [...digits].slice(0, 9 - index).forEach((digit, offset) => {
+                      next[index + offset] = digit;
+                    });
+                    setTanDigits(next);
+                    tanInputs.current[Math.min(index + digits.length, 8)]?.focus();
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Backspace") {
+                      if (tanDigits[index]) {
+                        const next = [...tanDigits];
+                        next[index] = "";
+                        setTanDigits(next);
+                      } else if (index > 0) {
+                        tanInputs.current[index - 1]?.focus();
+                      }
+                    } else if (event.key === "ArrowLeft" && index > 0) {
+                      tanInputs.current[index - 1]?.focus();
+                    } else if (event.key === "ArrowRight" && index < 8) {
+                      tanInputs.current[index + 1]?.focus();
+                    }
+                  }}
+                  onPaste={(event) => {
+                    const digits = event.clipboardData.getData("text").replace(/\D/g, "").slice(0, 9);
+                    if (!digits) return;
+                    event.preventDefault();
+                    const next = Array(9).fill("");
+                    [...digits].forEach((digit, offset) => { next[offset] = digit; });
+                    setTanDigits(next);
+                    tanInputs.current[Math.min(digits.length, 8)]?.focus();
+                  }}
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  maxLength={9}
+                  autoComplete={index === 0 ? "one-time-code" : "off"}
+                  aria-label={`TAN-Ziffer ${index + 1}`}
+                  className="size-10 px-0 text-center text-lg font-semibold tabular-nums sm:size-11"
+                  autoFocus={index === 0}
+                />
+              ))}
+            </div>
+          ) : (
+            <Input
+              value={tanValue}
+              onChange={(event) => setTanValue(event.target.value)}
+              placeholder="TAN eingeben"
+              autoComplete="one-time-code"
+              autoFocus
+            />
+          )}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={cancelTan}>Abbrechen</Button>
+            <Button type="submit" disabled={isConsorsTan ? tanDigits.some((digit) => !digit) : !tanValue.trim()}>TAN senden</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
 }
 
 function emitSyncStatus(
