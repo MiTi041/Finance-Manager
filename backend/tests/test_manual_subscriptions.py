@@ -15,6 +15,7 @@ from finance_server.db.subscription_identities import (
     get_subscription_identity,
     update_subscription_identity,
 )
+from finance_server.core.schema import migrate_subscription_identities
 from finance_server.db.transactions import fetch_transaction_by_id
 from finance_server.services.subscription_identity_service import SubscriptionIdentityService
 from finance_server.services.subscription_service import SubscriptionService
@@ -145,7 +146,10 @@ def test_create_manual_subscription_allows_income(monkeypatch, test_db):
 def test_create_manual_subscription_rejects_zero_amount(monkeypatch, test_db):
     _patch_service(monkeypatch, test_db)
     zero = _insert_tx(test_db, name="Null", amount=0.0)
-    with pytest.raises(ValueError):
+    with pytest.raises(
+        ValueError,
+        match="Buchungen ohne Betrag können nicht als Abo markiert werden\\.",
+    ):
         SubscriptionService().create_manual_subscription(zero)
 
 
@@ -356,6 +360,7 @@ def test_api_create_manual_subscription_errors(monkeypatch, test_db):
     with pytest.raises(HTTPException) as err:
         create_manual_subscription({"transactionId": zero}, service=SubscriptionService())
     assert err.value.status_code == 400
+    assert err.value.detail == "Buchungen ohne Betrag können nicht als Abo markiert werden."
     with pytest.raises(HTTPException) as err:
         create_manual_subscription({"transactionId": 999_999}, service=SubscriptionService())
     assert err.value.status_code == 404
@@ -486,3 +491,120 @@ def test_manual_income_subscription_dedupes_automatic(monkeypatch, test_db):
     assert len(subs) == 1
     assert subs[0]["manual"] is True
     assert subs[0]["transactionCount"] == 4
+
+
+def test_manual_subscription_rejects_opposite_direction_same_amount(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    income_tx = _insert_tx(test_db, name="Bank", amount=50.0)
+    expense_tx = _insert_tx(test_db, name="Bank", amount=-50.0)
+    service = SubscriptionService()
+    income_identity = service.create_manual_subscription(income_tx)
+    assert income_identity["direction"] == "income"
+
+    with pytest.raises(
+        ValueError,
+        match=(
+            "Für diesen Zahlungspartner existiert bereits ein Abo mit "
+            "gleichem Betrag in der anderen Richtung\\."
+        ),
+    ):
+        service.create_manual_subscription(expense_tx)
+
+    unchanged = get_subscription_identity(income_identity["id"])
+    assert unchanged["direction"] == "income"
+    assert unchanged["manual"] is True
+    assert unchanged["anchorTransactionId"] == income_tx
+
+
+def test_dismissed_manual_income_subscription_keeps_direction(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    tx_id = _insert_tx(test_db, name="Arbeitgeber", amount=2500.0)
+    service = SubscriptionService()
+    identity = service.create_manual_subscription(tx_id)
+    update_subscription_identity(identity["id"], {"dismissed": True})
+
+    subs = service.get_subscriptions(include_dismissed=True)
+    assert len(subs) == 1
+    stub = subs[0]
+    assert stub["direction"] == "income"
+    assert stub["dismissed"] is True
+    assert stub["subscriptionIdentityId"] == identity["id"]
+
+
+def test_ended_manual_income_subscription_keeps_direction(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    tx_id = _insert_tx(test_db, name="Arbeitgeber", amount=2500.0)
+    service = SubscriptionService()
+    identity = service.create_manual_subscription(tx_id)
+    update_subscription_identity(identity["id"], {"ended": True})
+
+    subs = service.get_subscriptions(include_dismissed=True)
+    assert len(subs) == 1
+    stub = subs[0]
+    assert stub["direction"] == "income"
+    assert stub["ended"] is True
+    assert stub["subscriptionIdentityId"] == identity["id"]
+
+
+def test_manual_income_subscription_keeps_automatic_expense_subscription(
+    monkeypatch, test_db
+):
+    _patch_service(monkeypatch, test_db)
+    expense_ids = [
+        _insert_tx(test_db, name="Bank", amount=-50.0, days_ago=days)
+        for days in (60, 30, 0)
+    ]
+    income_id = _insert_tx(test_db, name="Bank", amount=50.0)
+    service = SubscriptionService()
+    service.create_manual_subscription(income_id)
+
+    subs = service.get_subscriptions()
+    income_subs = [s for s in subs if s["direction"] == "income"]
+    expense_subs = [s for s in subs if s["direction"] == "expense"]
+    assert len(income_subs) == 1
+    assert len(expense_subs) == 1
+    assert income_subs[0]["manual"] is True
+    assert income_subs[0]["transactionIds"] == [income_id]
+    assert expense_subs[0]["manual"] is False
+    assert sorted(expense_subs[0]["transactionIds"]) == sorted(expense_ids)
+
+
+def test_migrate_legacy_subscription_identities_sets_manual_direction(test_db):
+    test_db.execute("DROP TABLE subscription_identities")
+    test_db.execute(
+        """
+        CREATE TABLE subscription_identities (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            counterparty_name TEXT NOT NULL,
+            amount REAL NOT NULL,
+            display_name TEXT,
+            f_zahlungspartner_id INTEGER,
+            dismissed INTEGER NOT NULL DEFAULT 0,
+            ended INTEGER NOT NULL DEFAULT 0,
+            manual INTEGER NOT NULL DEFAULT 0,
+            frequency TEXT,
+            anchor_transaction_id INTEGER,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(counterparty_name, amount)
+        )
+        """
+    )
+    test_db.execute(
+        "INSERT INTO subscription_identities "
+        "(counterparty_name, amount, manual) VALUES ('Gym', 25.0, 1)"
+    )
+    test_db.execute(
+        "INSERT INTO subscription_identities "
+        "(counterparty_name, amount, manual) VALUES ('Netflix', 12.0, 0)"
+    )
+    test_db.commit()
+
+    migrate_subscription_identities(test_db)
+    migrate_subscription_identities(test_db)
+
+    rows = test_db.execute(
+        "SELECT counterparty_name, direction FROM subscription_identities"
+    ).fetchall()
+    by_name = {row["counterparty_name"]: row["direction"] for row in rows}
+    assert by_name == {"Gym": "expense", "Netflix": None}

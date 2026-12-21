@@ -11,6 +11,7 @@ from finance_server.core.database import get_connection
 from finance_server.db.references import resolve_zahlungspartner_logo
 from finance_server.db.subscription_identities import (
     create_subscription_identity,
+    find_subscription_identity,
     list_subscription_identities,
     update_subscription_identity,
 )
@@ -291,21 +292,22 @@ class SubscriptionService:
             override_rows = connection.execute(
                 """
                 SELECT id, counterparty_name, amount, display_name,
-                       f_zahlungspartner_id, dismissed, ended
+                       f_zahlungspartner_id, dismissed, ended, direction
                 FROM subscription_identities
                 """
             ).fetchall()
         for row in override_rows:
             key = (row["counterparty_name"], row["amount"])
+            row_direction = "income" if row["direction"] == "income" else "expense"
             if row["dismissed"]:
                 dismissed_keys.add(key)
                 dismissed_ids[key] = row["id"]
-                dismissed_info[key] = dict(row)
+                dismissed_info[key] = {**dict(row), "direction": row_direction}
             elif row["ended"]:
                 ended_keys.add(key)
                 ended_ids[key] = row["id"]
-                ended_info[key] = dict(row)
-            else:
+                ended_info[key] = {**dict(row), "direction": row_direction}
+            elif row_direction == "expense":
                 identity_overrides[key] = {
                     "display_name": row["display_name"],
                     "zahlungspartner_id": row["f_zahlungspartner_id"],
@@ -892,7 +894,7 @@ class SubscriptionService:
                     "logoPadding": True,
                     "isCompany": True,
                     "amount": amt,
-                    "direction": "expense",
+                    "direction": info["direction"],
                     "frequency": "MONTHLY",
                     "frequencyLabel": "Monatlich",
                     "firstDate": date.today().isoformat(),
@@ -1010,6 +1012,15 @@ class SubscriptionService:
                 update_payload["displayName"] = display_name
                 update_payload["zahlungspartnerId"] = None
             return update_subscription_identity(existing["id"], update_payload)
+
+        exact_match = find_subscription_identity(enriched_name, amount_abs)
+        if exact_match is not None:
+            existing_direction = exact_match.get("direction") or "expense"
+            if existing_direction != direction:
+                raise ValueError(
+                    "Für diesen Zahlungspartner existiert bereits ein Abo mit "
+                    "gleichem Betrag in der anderen Richtung."
+                )
 
         return create_subscription_identity(
             {
