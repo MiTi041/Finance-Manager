@@ -699,6 +699,22 @@ def fetch_transactions(
 
     return [row_to_dict(row, links_map.get(row["id"])) for row in rows]
 
+
+def fetch_transaction_by_id(transaction_id: int) -> dict[str, Any] | None:
+    with get_connection() as connection:
+        row = connection.execute(
+            "SELECT u.*, CASE WHEN ba.iban IS NULL THEN 1 ELSE 0 END as bank_deleted "
+            "FROM umsaetze u "
+            "LEFT JOIN (SELECT DISTINCT iban FROM bank_accounts) ba ON u.account_iban = ba.iban "
+            "WHERE u.id = ?",
+            (transaction_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        links = _refund_links_map(connection).get(transaction_id)
+    return row_to_dict(row, links)
+
+
 def fetch_latest_transaction(
     iban: str | None = None,
     account_blz: str | None = None,
