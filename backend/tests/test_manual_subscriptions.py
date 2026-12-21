@@ -174,3 +174,125 @@ def test_create_manual_subscription_reuses_close_manual_identity(monkeypatch, te
     assert b["id"] == a["id"]
     assert b["frequency"] == "ANNUAL"
     assert b["anchorTransactionId"] == second
+
+
+def test_manual_subscription_single_transaction_appears(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    tx_id = _insert_tx(test_db, name="Gym", amount=-25.0)
+    service = SubscriptionService()
+    service.create_manual_subscription(tx_id)
+    subs = service.get_subscriptions()
+    assert len(subs) == 1
+    sub = subs[0]
+    assert sub["manual"] is True
+    assert sub["transactionCount"] == 1
+    assert sub["transactionIds"] == [tx_id]
+    assert sub["frequency"] == "MONTHLY"
+    assert sub["validationStatus"] == "OK"
+    assert sub["confirmed"] is False
+    assert sub["subscriptionIdentityId"] is not None
+
+
+def test_manual_subscription_collects_matching_future_charge(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    first = _insert_tx(test_db, name="Gym", amount=-25.0, days_ago=30)
+    second = _insert_tx(test_db, name="Gym", amount=-26.0)
+    service = SubscriptionService()
+    service.create_manual_subscription(first)
+    sub = service.get_subscriptions()[0]
+    assert sub["transactionCount"] == 2
+    assert sorted(sub["transactionIds"]) == sorted([first, second])
+
+
+def test_manual_subscription_flags_amount_change_without_collecting(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    first = _insert_tx(test_db, name="Gym", amount=-25.0, days_ago=30)
+    _insert_tx(test_db, name="Gym", amount=-50.0)
+    service = SubscriptionService()
+    service.create_manual_subscription(first)
+    sub = service.get_subscriptions()[0]
+    assert sub["transactionCount"] == 1
+    assert sub["validationStatus"] == "AMOUNT_CHANGED"
+
+
+def test_manual_subscription_overdue_stays_visible(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    tx_id = _insert_tx(test_db, name="Gym", amount=-25.0, days_ago=60)
+    service = SubscriptionService()
+    service.create_manual_subscription(tx_id)
+    subs = service.get_subscriptions()
+    assert len(subs) == 1
+    assert subs[0]["validationStatus"] == "OVERDUE"
+
+
+def test_manual_subscription_respects_account_filter(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    tx_id = _insert_tx(test_db, name="Gym", amount=-25.0)
+    service = SubscriptionService()
+    service.create_manual_subscription(tx_id)
+    assert service.get_subscriptions(iban="anderes-iban") == []
+    assert len(service.get_subscriptions(iban="iban")) == 1
+
+
+def test_manual_subscription_confirmed_after_three_matching(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    ids = [_insert_tx(test_db, name="Gym", amount=-25.0, days_ago=d) for d in (60, 30, 0)]
+    service = SubscriptionService()
+    service.create_manual_subscription(ids[2])
+    sub = service.get_subscriptions()[0]
+    assert sub["transactionCount"] == 3
+    assert sub["confirmed"] is True
+    assert sub["validationStatus"] == "OK"
+
+
+def test_manual_subscription_dedupes_automatic_detection(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    ids = [_insert_tx(test_db, name="Spotify", amount=-9.99, days_ago=d) for d in (90, 60, 30, 0)]
+    service = SubscriptionService()
+    auto = [s for s in service.get_subscriptions() if not s.get("manual")]
+    assert len(auto) == 1
+    service.create_manual_subscription(ids[0])
+    subs = service.get_subscriptions()
+    assert len(subs) == 1
+    assert subs[0]["manual"] is True
+    assert subs[0]["transactionCount"] == 4
+
+
+def test_manual_subscription_survives_anchor_deletion(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    anchor = _insert_tx(test_db, name="Gym", amount=-25.0, days_ago=30)
+    other = _insert_tx(test_db, name="Gym", amount=-25.0)
+    service = SubscriptionService()
+    service.create_manual_subscription(anchor)
+    test_db.execute("DELETE FROM umsaetze WHERE id = ?", (anchor,))
+    test_db.commit()
+    sub = service.get_subscriptions()[0]
+    assert sub["transactionIds"] == [other]
+
+
+def test_manual_subscription_omitted_when_only_anchor_excluded(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    anchor = _insert_tx(test_db, name="Gym", amount=-25.0)
+    service = SubscriptionService()
+    identity = service.create_manual_subscription(anchor)
+    from finance_server.api.subscriptions import exclude_subscription_transaction
+
+    exclude_subscription_transaction(anchor)
+    assert service.get_subscriptions() == []
+    assert get_subscription_identity(identity["id"]) is not None
+
+
+def test_manual_subscriptions_do_not_double_count(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    tx = _insert_tx(test_db, name="Gym", amount=-25.0)
+    create_subscription_identity(
+        {"counterpartyName": "Gym", "amount": 25.0, "manual": True,
+         "frequency": "MONTHLY", "anchorTransactionId": tx}
+    )
+    create_subscription_identity(
+        {"counterpartyName": "Gym", "amount": 26.0, "manual": True,
+         "frequency": "MONTHLY", "anchorTransactionId": tx}
+    )
+    subs = SubscriptionService().get_subscriptions()
+    all_ids = [tid for sub in subs for tid in sub["transactionIds"]]
+    assert all_ids.count(tx) == 1

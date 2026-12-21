@@ -29,6 +29,12 @@ FREQUENCY_LABELS = {
     FREQUENCY_ANNUAL: "Jährlich",
 }
 
+MANUAL_GRACE_DAYS = {
+    FREQUENCY_MONTHLY: 10,
+    FREQUENCY_SEMI_ANNUAL: 30,
+    FREQUENCY_ANNUAL: 60,
+}
+
 MERCHANT_PREFIXES = [
     r"^PAYPAL\s+\*?\s*",
     r"^ONLINE[:\s]+",
@@ -81,6 +87,24 @@ def _classify_frequency(avg_days: float, dev_days: float) -> str | None:
             if dev_days / avg_days <= dev_tolerance:
                 return freq
     return None
+
+
+def _next_occurrence(last_date: date, typical_day: int, frequency: str) -> date:
+    if frequency == FREQUENCY_MONTHLY:
+        next_month = last_date.month % 12 + 1
+        next_year = last_date.year + (last_date.month // 12)
+        next_day = min(typical_day, calendar.monthrange(next_year, next_month)[1])
+        return date(next_year, next_month, next_day)
+    if frequency == FREQUENCY_SEMI_ANNUAL:
+        months = last_date.month - 1 + 6
+        next_year = last_date.year + months // 12
+        next_month = months % 12 + 1
+        next_day = min(typical_day, calendar.monthrange(next_year, next_month)[1])
+        return date(next_year, next_month, next_day)
+    if frequency == FREQUENCY_ANNUAL:
+        next_day = min(typical_day, calendar.monthrange(last_date.year + 1, last_date.month)[1])
+        return date(last_date.year + 1, last_date.month, next_day)
+    return last_date + timedelta(days=30)
 
 
 def _clean_cluster_by_day(
@@ -397,21 +421,8 @@ class SubscriptionService:
                     day_counts[d.day] = day_counts.get(d.day, 0) + 1
                 typical_day = max(day_counts, key=day_counts.get)
 
-                if frequency == FREQUENCY_MONTHLY:
-                    next_month = last_date.month % 12 + 1
-                    next_year = last_date.year + (last_date.month // 12)
-                    next_day = min(typical_day, calendar.monthrange(next_year, next_month)[1])
-                    next_date = date(next_year, next_month, next_day)
-                elif frequency == FREQUENCY_SEMI_ANNUAL:
-                    months = last_date.month - 1 + 6
-                    next_year = last_date.year + months // 12
-                    next_month = months % 12 + 1
-                    next_day = min(typical_day, calendar.monthrange(next_year, next_month)[1])
-                    next_date = date(next_year, next_month, next_day)
-                elif frequency == FREQUENCY_ANNUAL:
-                    next_day = min(typical_day, calendar.monthrange(last_date.year + 1, last_date.month)[1])
-                    next_date = date(last_date.year + 1, last_date.month, next_day)
-                else:
+                next_date = _next_occurrence(last_date, typical_day, frequency)
+                if frequency not in FREQUENCY_LABELS:
                     next_date = last_date + timedelta(days=round(avg_days))
 
                 # Use zahlungspartner from first transaction (all should share it)
@@ -572,6 +583,216 @@ class SubscriptionService:
             )
         )
 
+        # ── Step 3c: Manual subscriptions ──
+        today = date.today()
+        with get_connection() as connection:
+            manual_rows = connection.execute(
+                """
+                SELECT id, counterparty_name, amount, display_name, f_zahlungspartner_id,
+                       frequency, anchor_transaction_id
+                FROM subscription_identities
+                WHERE manual = 1 AND dismissed = 0 AND ended = 0
+                ORDER BY id ASC
+                """
+            ).fetchall()
+
+        claimed: set[int] = set()
+        for row in manual_rows:
+            identity = dict(row)
+            cp = identity["counterparty_name"]
+            identity_amount = float(identity["amount"])
+            anchor_id = identity["anchor_transaction_id"]
+
+            candidates = [
+                t
+                for t in enriched_bookings
+                if t["_direction"] == "expense"
+                and t["_enriched_name"] == cp
+                and t["id"] not in claimed
+            ]
+            if not candidates:
+                continue
+
+            candidate_ids = {t["id"] for t in candidates}
+            overlapping_auto = [
+                r
+                for r in results
+                if r.get("_counterpartyName") == cp
+                and r.get("direction") == "expense"
+                and r.get("manual") is not True
+                and (
+                    _amounts_close(r["amount"], identity_amount)
+                    or bool(set(r["transactionIds"]) & candidate_ids)
+                )
+            ]
+            auto_tx_ids = {tid for r in overlapping_auto for tid in r["transactionIds"]}
+            overlapping_ids = {id(r) for r in overlapping_auto}
+            results = [r for r in results if id(r) not in overlapping_ids]
+
+            matched: list[dict[str, Any]] = []
+            matched_ids: set[int] = set()
+            for t in candidates:
+                if t["id"] in matched_ids:
+                    continue
+                if (
+                    t["id"] == anchor_id
+                    or t["id"] in auto_tx_ids
+                    or _amounts_close(abs(t["amount"]), identity_amount)
+                ):
+                    matched_ids.add(t["id"])
+                    matched.append(t)
+            if not matched:
+                continue
+
+            latest_candidate = max(
+                candidates,
+                key=lambda t: _to_date(t.get("entry_date") or t.get("date")) or date.min,
+            )
+
+            matched_dates = sorted(
+                d
+                for d in (
+                    _to_date(t.get("entry_date") or t.get("date")) for t in matched
+                )
+                if d
+            )
+            if not matched_dates:
+                continue
+
+            intervals = _mean_interval(matched_dates)
+            stored_frequency = identity.get("frequency")
+            freq = stored_frequency if stored_frequency in FREQUENCY_LABELS else None
+            if freq is None and intervals is not None:
+                freq = _classify_frequency(*intervals)
+            if freq is None:
+                freq = FREQUENCY_MONTHLY
+
+            first_date = matched_dates[0]
+            last_date = matched_dates[-1]
+            activity_date = (
+                _to_date(latest_candidate.get("entry_date") or latest_candidate.get("date"))
+                or last_date
+            )
+            next_date = _next_occurrence(activity_date, activity_date.day, freq)
+
+            overdue = today > next_date + timedelta(days=MANUAL_GRACE_DAYS[freq])
+            amount_changed = (
+                abs(abs(latest_candidate["amount"]) - identity_amount)
+                > 0.10 * identity_amount
+            )
+            confirmed = (
+                len(matched_dates) >= 3
+                and intervals is not None
+                and _classify_frequency(*intervals) == freq
+            )
+            irregular = len(matched_dates) >= 3 and not confirmed
+            if overdue:
+                validation_status = "OVERDUE"
+            elif amount_changed:
+                validation_status = "AMOUNT_CHANGED"
+            elif irregular:
+                validation_status = "IRREGULAR"
+            else:
+                validation_status = "OK"
+
+            matched_sorted = sorted(
+                matched,
+                key=lambda t: t.get("entry_date") or t.get("date") or "",
+                reverse=True,
+            )
+
+            category_counts: dict[int, int] = {}
+            for t in matched:
+                cat = t.get("kategorie")
+                if cat is not None:
+                    category_counts[cat] = category_counts.get(cat, 0) + 1
+            category_id = (
+                max(category_counts, key=category_counts.get) if category_counts else None
+            )
+            category_name = (
+                category_names.get(category_id) if category_id is not None else None
+            )
+
+            zp = None
+            identity_zp_id = identity["f_zahlungspartner_id"]
+            if identity_zp_id is not None:
+                zp = next(
+                    (k for k in all_zahlungspartner if k["id"] == identity_zp_id),
+                    None,
+                )
+            if zp is None:
+                zp = matched_sorted[0].get("_zahlungspartner")
+
+            if zp and zp.get("name"):
+                sub_name = zp["name"]
+            elif identity["display_name"]:
+                sub_name = identity["display_name"]
+            else:
+                sub_name = cp
+
+            sub_logo = None
+            sub_datenbank = ""
+            sub_logo_background = "dark"
+            sub_logo_padding = True
+            sub_is_company = True
+            sub_recipient_id = None
+            if zp:
+                sub_logo = resolve_zahlungspartner_logo(
+                    zp["id"],
+                    zp["website"],
+                    zp["logo_url"],
+                    zp["local_logo_path"],
+                )
+                sub_datenbank = zp["name"] or ""
+                sub_logo_background = zp["logo_background"]
+                sub_logo_padding = zp["logo_padding"]
+                sub_is_company = zp["is_company"]
+                sub_recipient_id = zp["id"]
+
+            manual_sub: dict[str, Any] = {
+                "name": sub_name,
+                "_counterpartyName": cp,
+                "recipientLogo": sub_logo,
+                "recipientName": matched_sorted[0].get("recipient_name") or "",
+                "recipientId": sub_recipient_id,
+                "datenbankName": sub_datenbank,
+                "logoBackground": sub_logo_background,
+                "logoPadding": sub_logo_padding,
+                "isCompany": sub_is_company,
+                "categoryId": category_id,
+                "categoryName": category_name,
+                "categoryTopName": top_category_name(category_id),
+                "amount": abs(matched_sorted[0]["amount"]),
+                "direction": "expense",
+                "frequency": freq,
+                "frequencyLabel": FREQUENCY_LABELS[freq],
+                "firstDate": first_date.isoformat(),
+                "lastDate": last_date.isoformat(),
+                "nextDate": next_date.isoformat(),
+                "transactionCount": len(matched),
+                "transactionIds": sorted([t["id"] for t in matched]),
+                "sequenztyp": "",
+                "transactions": [
+                    {
+                        "id": t["id"],
+                        "amount": t["amount"],
+                        "date": t.get("entry_date") or t.get("date") or "",
+                        "purpose": t.get("purpose") or "",
+                        "applicantName": t.get("applicant_name") or "",
+                        "recipientName": t.get("recipient_name") or "",
+                        "note": t.get("note"),
+                    }
+                    for t in matched_sorted
+                ],
+                "manual": True,
+                "anchorTransactionId": anchor_id,
+                "validationStatus": validation_status,
+                "confirmed": confirmed,
+                "subscriptionIdentityId": identity["id"],
+            }
+            claimed.update(manual_sub["transactionIds"])
+            results.append(manual_sub)
+
         # ── Step 4: Add refund info ──
         all_tx_ids = [tid for r in results for tid in r["transactionIds"]]
         if all_tx_ids:
@@ -608,7 +829,6 @@ class SubscriptionService:
                 r["effectiveAmount"] = r["amount"]
 
         # ── Step 5: Filter out inactive / hidden subscriptions ──
-        today = date.today()
         FREQUENCY_MAX_AGE_DAYS = {
             FREQUENCY_MONTHLY: 45,
             FREQUENCY_SEMI_ANNUAL: 212,
@@ -632,7 +852,9 @@ class SubscriptionService:
             matched_keys: set[tuple[str, float]] = set()
             for r in results:
                 key = (r.get("_counterpartyName"), r.get("amount"))
-                if key in hidden_keys:
+                if r.get("manual"):
+                    selected.append(r)
+                elif key in hidden_keys:
                     selected.append(r)
                     matched_keys.add(key)
                 elif include_inactive or _is_active(r):
@@ -674,16 +896,20 @@ class SubscriptionService:
         else:
             for r in results:
                 key = (r.get("_counterpartyName"), r.get("amount"))
-                if key in dismissed_keys:
-                    continue
-                if key in ended_keys and not include_inactive:
-                    continue
-                if include_inactive or _is_active(r):
+                if not r.get("manual"):
+                    if key in dismissed_keys:
+                        continue
+                    if key in ended_keys and not include_inactive:
+                        continue
+                if r.get("manual") or include_inactive or _is_active(r):
                     selected.append(r)
 
         for r in selected:
             key = (r.get("_counterpartyName"), r.get("amount"))
-            if key in dismissed_keys:
+            if r.get("manual"):
+                r["dismissed"] = False
+                r["ended"] = False
+            elif key in dismissed_keys:
                 r["dismissed"] = True
                 r["ended"] = False
                 r["subscriptionIdentityId"] = dismissed_ids[key]
@@ -695,10 +921,15 @@ class SubscriptionService:
                 r["dismissed"] = False
                 r["ended"] = False
                 r.pop("subscriptionIdentityId", None)
+            if not r.get("manual"):
+                r["manual"] = False
+                r["anchorTransactionId"] = None
+                r["validationStatus"] = None
+                r["confirmed"] = False
             r["active"] = bool(
                 key not in dismissed_keys
                 and key not in ended_keys
-                and _is_active(r)
+                and (r.get("manual") or _is_active(r))
             )
 
         results = selected
