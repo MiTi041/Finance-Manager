@@ -1,5 +1,5 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
-import { AlertCircle, Pencil, Trash2 } from "lucide-react";
+import { AlertCircle, Pencil, Repeat, Trash2 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/confirm-dialog";
@@ -27,6 +27,10 @@ type TransactionRowProps = {
   transaction: Transaction;
   isExpanded: boolean;
   isSubscriptionTransaction: boolean;
+  isManualSubscription: boolean;
+  manualSubscriptionIdentityId: number | null;
+  onMarkAsSubscription: (transaction: Transaction) => void;
+  onRemoveSubscriptionMark: (identityId: number) => Promise<void>;
   subscriptionOverride: SubscriptionOverride | null;
   subscriptionLink: { counterpartyName: string; amount: number } | null;
   isUnassigned: boolean;
@@ -64,6 +68,10 @@ export function TransactionRow({
   transaction,
   isExpanded,
   isSubscriptionTransaction,
+  isManualSubscription,
+  manualSubscriptionIdentityId,
+  onMarkAsSubscription,
+  onRemoveSubscriptionMark,
   subscriptionOverride,
   subscriptionLink,
   isUnassigned,
@@ -191,6 +199,7 @@ export function TransactionRow({
         partnerBank={partnerBank}
         isUnassigned={isUnassigned}
         isSubscriptionTransaction={isSubscriptionTransaction}
+        isManualSubscription={isManualSubscription}
         subscriptionLink={subscriptionLink}
         isKontotransfer={isKontotransfer}
         unknownIban={unknownIban}
@@ -283,6 +292,28 @@ export function TransactionRow({
             </div>
 
             <div className="flex justify-end gap-1 px-4 py-2">
+              {!isSubscriptionTransaction && transaction.betrag.wert < 0 ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => onMarkAsSubscription(transaction)}
+                >
+                  <Repeat className="size-3.5" />
+                  Als Abo markieren
+                </Button>
+              ) : null}
+              {manualSubscriptionIdentityId !== null ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => void onRemoveSubscriptionMark(manualSubscriptionIdentityId)}
+                >
+                  <Repeat className="size-3.5" />
+                  Abo-Markierung entfernen
+                </Button>
+              ) : null}
               {transaction.technisch.isManual ? (
                 <Button
                   type="button"

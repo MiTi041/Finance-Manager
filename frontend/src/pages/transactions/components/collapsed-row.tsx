@@ -26,6 +26,7 @@ type CollapsedRowProps = {
   partnerBank: SelectedBankOption | null;
   isUnassigned: boolean;
   isSubscriptionTransaction: boolean;
+  isManualSubscription: boolean;
   subscriptionLink: { counterpartyName: string; amount: number } | null;
   isKontotransfer: boolean;
   unknownIban: string | null;
@@ -47,6 +48,7 @@ export function CollapsedRow({
   partnerBank,
   isUnassigned,
   isSubscriptionTransaction,
+  isManualSubscription,
   subscriptionLink,
   isKontotransfer,
   unknownIban,
@@ -257,27 +259,34 @@ export function CollapsedRow({
             </span>
           ) : null}
           {isSubscriptionTransaction ? (
-            subscriptionLink ? (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Link
-                    to={`/subscriptions?name=${encodeURIComponent(subscriptionLink.counterpartyName)}&amount=${subscriptionLink.amount}`}
-                    onClick={(e) => e.stopPropagation()}
-                    className="inline-flex items-center gap-1 rounded-md bg-blue-100 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 dark:bg-blue-900/40 dark:text-blue-300 cursor-pointer hover:bg-blue-200 dark:hover:bg-blue-800/60 transition-colors"
-                  >
-                    <Repeat className="size-3" />
-                    Abonnement
-                    <ExternalLink className="size-2.5 opacity-60" />
-                  </Link>
-                </TooltipTrigger>
-                <TooltipContent side="top">Abonnement-Details anzeigen</TooltipContent>
-              </Tooltip>
-            ) : (
-              <span className="inline-flex items-center gap-1 rounded-md bg-blue-100 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 dark:bg-blue-900/40 dark:text-blue-300">
-                <Repeat className="size-3" />
-                Abonnement
-              </span>
-            )
+            <>
+              {subscriptionLink ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Link
+                      to={`/subscriptions?name=${encodeURIComponent(subscriptionLink.counterpartyName)}&amount=${subscriptionLink.amount}`}
+                      onClick={(e) => e.stopPropagation()}
+                      className="inline-flex items-center gap-1 rounded-md bg-blue-100 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 dark:bg-blue-900/40 dark:text-blue-300 cursor-pointer hover:bg-blue-200 dark:hover:bg-blue-800/60 transition-colors"
+                    >
+                      <Repeat className="size-3" />
+                      Abonnement
+                      <ExternalLink className="size-2.5 opacity-60" />
+                    </Link>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">Abonnement-Details anzeigen</TooltipContent>
+                </Tooltip>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-md bg-blue-100 px-1.5 py-0.5 text-[10px] font-medium text-blue-700 dark:bg-blue-900/40 dark:text-blue-300">
+                  <Repeat className="size-3" />
+                  Abonnement
+                </span>
+              )}
+              {isManualSubscription ? (
+                <span className="inline-flex items-center rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                  Manuell
+                </span>
+              ) : null}
+            </>
           ) : null}
           <span className="flex items-center gap-1.5">
             {(isRefund || hasRefunds) && (

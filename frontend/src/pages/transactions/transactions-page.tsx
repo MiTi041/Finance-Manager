@@ -37,7 +37,12 @@ import { fetchAppSettings, updateAppSettings } from "@/lib/settings";
 
 import { type Transaction } from "@/types/transaction";
 import { getApiBaseUrl } from "@/lib/api";
-import { type Subscription } from "@/pages/subscriptions/hooks/use-subscriptions";
+import {
+  createManualSubscription,
+  deleteSubscriptionIdentity,
+  type Subscription,
+  type SubscriptionFrequency,
+} from "@/pages/subscriptions/hooks/use-subscriptions";
 
 type SubscriptionOverride = {
   name: string;
@@ -53,6 +58,7 @@ import { PendingRow } from "./components/pending-row";
 import { TransactionsFilterBar } from "./components/transactions-filter-bar";
 import { BatchActionsBar } from "./components/batch-actions-bar";
 import { ManualTransactionSheet } from "./components/manual-transaction-sheet";
+import { MarkSubscriptionDialog } from "./components/mark-subscription-dialog";
 import { CsvImportDialog } from "./components/csv-import-dialog";
 import { useSelection } from "./hooks/use-selection";
 import { useBatchActions } from "./hooks/use-batch-actions";
@@ -114,6 +120,11 @@ export default function TransactionsPage() {
   const [subscriptionLinkMap, setSubscriptionLinkMap] = useState<
     Map<number, { counterpartyName: string; amount: number }>
   >(new Map());
+  const [manualSubscriptionIds, setManualSubscriptionIds] = useState<Set<number>>(new Set());
+  const [manualIdentityByTransaction, setManualIdentityByTransaction] = useState<Map<number, number>>(
+    new Map(),
+  );
+  const [markSubscriptionTx, setMarkSubscriptionTx] = useState<Transaction | null>(null);
   const categoryTriggerRefs = useRef(new Map<number, HTMLButtonElement | null>());
   const virtualListRef = useRef<VirtualizedListRef>(null);
   const pendingRefundScrollRef = useRef<number | null>(null);
@@ -212,45 +223,92 @@ export default function TransactionsPage() {
     };
   }, []);
 
-  useEffect(() => {
-    let active = true;
-    fetch(`${getApiBaseUrl()}/db/subscriptions?days=36500`)
-      .then((res) => res.json())
-      .then((data: { subscriptions: Subscription[] }) => {
-        if (!active) return;
-        const ids = new Set<number>();
-        const overrides = new Map<number, SubscriptionOverride>();
-        const links = new Map<number, { counterpartyName: string; amount: number }>();
-        for (const sub of data.subscriptions ?? []) {
-          const counterpartyName = sub._counterpartyName || sub.name;
-          for (const tid of sub.transactionIds) {
-            ids.add(tid);
-            links.set(tid, { counterpartyName, amount: sub.amount });
-          }
-          const hasOverride =
-            sub._counterpartyName !== undefined && sub._counterpartyName !== sub.name;
-          if (hasOverride && sub.transactionIds) {
-            for (const tid of sub.transactionIds) {
-              overrides.set(tid, {
-                name: sub.datenbankName || sub.name,
-                logoUrl: sub.recipientLogo,
-                datenbankName: sub.datenbankName,
-                logoBackground: sub.logoBackground,
-                logoPadding: sub.logoPadding,
-                isCompany: sub.isCompany,
-              });
+  const loadSubscriptionData = useCallback(async () => {
+    try {
+      const res = await fetch(`${getApiBaseUrl()}/db/subscriptions?days=36500`);
+      const data = (await res.json()) as { subscriptions: Subscription[] };
+      const ids = new Set<number>();
+      const overrides = new Map<number, SubscriptionOverride>();
+      const links = new Map<number, { counterpartyName: string; amount: number }>();
+      const manualIds = new Set<number>();
+      const manualIdentityByTx = new Map<number, number>();
+      for (const sub of data.subscriptions ?? []) {
+        const counterpartyName = sub._counterpartyName || sub.name;
+        for (const tid of sub.transactionIds) {
+          ids.add(tid);
+          links.set(tid, { counterpartyName, amount: sub.amount });
+          if (sub.manual) {
+            manualIds.add(tid);
+            if (sub.subscriptionIdentityId != null) {
+              manualIdentityByTx.set(tid, sub.subscriptionIdentityId);
             }
           }
         }
-        setSubscriptionTransactionIds(ids);
-        setSubscriptionOverrideMap(overrides);
-        setSubscriptionLinkMap(links);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
+        const hasOverride =
+          sub._counterpartyName !== undefined && sub._counterpartyName !== sub.name;
+        if (hasOverride && sub.transactionIds) {
+          for (const tid of sub.transactionIds) {
+            overrides.set(tid, {
+              name: sub.datenbankName || sub.name,
+              logoUrl: sub.recipientLogo,
+              datenbankName: sub.datenbankName,
+              logoBackground: sub.logoBackground,
+              logoPadding: sub.logoPadding,
+              isCompany: sub.isCompany,
+            });
+          }
+        }
+      }
+      setSubscriptionTransactionIds(ids);
+      setSubscriptionOverrideMap(overrides);
+      setSubscriptionLinkMap(links);
+      setManualSubscriptionIds(manualIds);
+      setManualIdentityByTransaction(manualIdentityByTx);
+    } catch {
+      // ignore
+    }
   }, []);
+
+  useEffect(() => {
+    void loadSubscriptionData();
+  }, [loadSubscriptionData]);
+
+  const handleMarkSubscription = useCallback(
+    async (frequency: SubscriptionFrequency, displayName: string) => {
+      if (!markSubscriptionTx) return;
+      try {
+        await createManualSubscription({
+          transactionId: markSubscriptionTx.id,
+          frequency,
+          displayName: displayName.trim() || null,
+        });
+        await loadSubscriptionData();
+        setMarkSubscriptionTx(null);
+        toast.success("Als Abo markiert");
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : "Abo konnte nicht markiert werden",
+        );
+        throw err;
+      }
+    },
+    [markSubscriptionTx, loadSubscriptionData],
+  );
+
+  const handleRemoveSubscriptionMark = useCallback(
+    async (identityId: number) => {
+      try {
+        await deleteSubscriptionIdentity(identityId);
+        await loadSubscriptionData();
+        toast.success("Abo-Markierung entfernt");
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : "Abo-Markierung konnte nicht entfernt werden",
+        );
+      }
+    },
+    [loadSubscriptionData],
+  );
 
   const linkedAccountByIban = useMemo(() => buildLinkedAccountLookup(linkedBanks), [linkedBanks]);
 
@@ -869,8 +927,14 @@ export default function TransactionsPage() {
               transaction={transaction}
               isExpanded={expandedTransactionId === transaction.id}
               isSubscriptionTransaction={subscriptionTransactionIds.has(transaction.id)}
+              isManualSubscription={manualSubscriptionIds.has(transaction.id)}
+              manualSubscriptionIdentityId={
+                manualIdentityByTransaction.get(transaction.id) ?? null
+              }
               subscriptionOverride={subscriptionOverrideMap.get(transaction.id) ?? null}
               subscriptionLink={subscriptionLinkMap.get(transaction.id) ?? null}
+              onMarkAsSubscription={setMarkSubscriptionTx}
+              onRemoveSubscriptionMark={handleRemoveSubscriptionMark}
               isUnassigned={isTransactionUnassigned(transaction)}
               isSelected={selectedTransactionIds.has(transaction.id)}
               predictedCategoryId={predictedCategoryId}
@@ -987,6 +1051,15 @@ export default function TransactionsPage() {
           onImported={reload}
         />
       ) : null}
+
+      <MarkSubscriptionDialog
+        open={markSubscriptionTx !== null}
+        onOpenChange={(open) => {
+          if (!open) setMarkSubscriptionTx(null);
+        }}
+        transaction={markSubscriptionTx}
+        onSubmit={handleMarkSubscription}
+      />
     </div>
   );
 }
