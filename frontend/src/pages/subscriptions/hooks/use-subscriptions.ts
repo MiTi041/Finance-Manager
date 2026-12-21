@@ -4,6 +4,12 @@ import type { LogoBackground } from "@/lib/zahlungspartner";
 
 export type SubscriptionFrequency = "MONTHLY" | "SEMI_ANNUAL" | "ANNUAL";
 
+export type SubscriptionValidationStatus =
+  | "OK"
+  | "AMOUNT_CHANGED"
+  | "IRREGULAR"
+  | "OVERDUE";
+
 export interface SubscriptionTransaction {
   id: number;
   amount: number;
@@ -45,6 +51,10 @@ export interface Subscription {
   ended?: boolean;
   active?: boolean;
   subscriptionIdentityId?: number;
+  manual?: boolean;
+  anchorTransactionId?: number | null;
+  validationStatus?: SubscriptionValidationStatus | null;
+  confirmed?: boolean;
 }
 
 export interface SubscriptionIdentity {
@@ -55,6 +65,9 @@ export interface SubscriptionIdentity {
   zahlungspartnerId: number | null;
   dismissed: boolean;
   ended: boolean;
+  manual: boolean;
+  frequency: SubscriptionFrequency | null;
+  anchorTransactionId: number | null;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -75,6 +88,19 @@ export async function createSubscriptionIdentity(payload: {
   return parseJsonResponse(response);
 }
 
+export async function createManualSubscription(payload: {
+  transactionId: number;
+  frequency?: SubscriptionFrequency;
+  displayName?: string | null;
+}): Promise<SubscriptionIdentity> {
+  const response = await fetch(`${getApiBaseUrl()}/db/subscriptions/manual`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonResponse(response);
+}
+
 export async function updateSubscriptionIdentity(
   identityId: number,
   payload: Partial<{
@@ -82,6 +108,7 @@ export async function updateSubscriptionIdentity(
     zahlungspartnerId: number | null;
     dismissed: boolean;
     ended: boolean;
+    frequency: SubscriptionFrequency | null;
   }>,
 ): Promise<SubscriptionIdentity> {
   const response = await fetch(`${getApiBaseUrl()}/db/subscriptions/identities/${identityId}`, {
