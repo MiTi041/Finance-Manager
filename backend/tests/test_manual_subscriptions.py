@@ -432,3 +432,57 @@ def test_upsert_preserves_direction_when_omitted(monkeypatch, test_db):
     row = get_subscription_identity(created["id"])
     assert row["direction"] == "income"
     assert row["dismissed"] is True
+
+
+def test_manual_income_subscription_appears(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    tx_id = _insert_tx(test_db, name="Arbeitgeber", amount=2500.0)
+    service = SubscriptionService()
+    service.create_manual_subscription(tx_id)
+    subs = service.get_subscriptions()
+    assert len(subs) == 1
+    sub = subs[0]
+    assert sub["manual"] is True
+    assert sub["direction"] == "income"
+    assert sub["amount"] == 2500.0
+    assert sub["transactionIds"] == [tx_id]
+    assert sub["validationStatus"] == "OK"
+
+
+def test_manual_income_subscription_collects_and_ignores_expenses(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    first = _insert_tx(test_db, name="Arbeitgeber", amount=2500.0, days_ago=30)
+    second = _insert_tx(test_db, name="Arbeitgeber", amount=2500.0)
+    _insert_tx(test_db, name="Arbeitgeber", amount=-2500.0)
+    service = SubscriptionService()
+    service.create_manual_subscription(first)
+    sub = next(s for s in service.get_subscriptions() if s.get("manual"))
+    assert sub["direction"] == "income"
+    assert sorted(sub["transactionIds"]) == sorted([first, second])
+
+
+def test_manual_income_subscription_flags_amount_change(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    first = _insert_tx(test_db, name="Arbeitgeber", amount=2500.0, days_ago=30)
+    _insert_tx(test_db, name="Arbeitgeber", amount=3000.0)
+    service = SubscriptionService()
+    service.create_manual_subscription(first)
+    sub = service.get_subscriptions()[0]
+    assert sub["transactionCount"] == 1
+    assert sub["validationStatus"] == "AMOUNT_CHANGED"
+
+
+def test_manual_income_subscription_dedupes_automatic(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    ids = [
+        _insert_tx(test_db, name="Arbeitgeber", amount=2500.0, days_ago=d)
+        for d in (90, 60, 30, 0)
+    ]
+    service = SubscriptionService()
+    auto = [s for s in service.get_subscriptions() if s["direction"] == "income"]
+    assert len(auto) == 1
+    service.create_manual_subscription(ids[0])
+    subs = [s for s in service.get_subscriptions() if s["direction"] == "income"]
+    assert len(subs) == 1
+    assert subs[0]["manual"] is True
+    assert subs[0]["transactionCount"] == 4

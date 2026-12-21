@@ -589,7 +589,7 @@ class SubscriptionService:
             manual_rows = connection.execute(
                 """
                 SELECT id, counterparty_name, amount, display_name, f_zahlungspartner_id,
-                       frequency, anchor_transaction_id
+                       frequency, anchor_transaction_id, direction
                 FROM subscription_identities
                 WHERE manual = 1 AND dismissed = 0 AND ended = 0
                 ORDER BY id ASC
@@ -602,11 +602,14 @@ class SubscriptionService:
             cp = identity["counterparty_name"]
             identity_amount = float(identity["amount"])
             anchor_id = identity["anchor_transaction_id"]
+            direction = identity.get("direction")
+            if direction not in ("income", "expense"):
+                direction = "expense"
 
             candidates = [
                 t
                 for t in enriched_bookings
-                if t["_direction"] == "expense"
+                if t["_direction"] == direction
                 and t["_enriched_name"] == cp
                 and t["id"] not in claimed
             ]
@@ -617,11 +620,13 @@ class SubscriptionService:
             overlapping_auto = [
                 r
                 for r in results
-                if r.get("_counterpartyName") == cp
-                and r.get("direction") == "expense"
+                if r.get("direction") == direction
                 and r.get("manual") is not True
                 and (
-                    _amounts_close(r["amount"], identity_amount)
+                    (
+                        r.get("_counterpartyName") == cp
+                        and _amounts_close(r["amount"], identity_amount)
+                    )
                     or bool(set(r["transactionIds"]) & candidate_ids)
                 )
             ]
@@ -775,7 +780,7 @@ class SubscriptionService:
                 "categoryName": category_name,
                 "categoryTopName": top_category_name(category_id),
                 "amount": abs(matched_sorted[0]["amount"]),
-                "direction": "expense",
+                "direction": direction,
                 "frequency": freq,
                 "frequencyLabel": FREQUENCY_LABELS[freq],
                 "firstDate": first_date.isoformat(),
