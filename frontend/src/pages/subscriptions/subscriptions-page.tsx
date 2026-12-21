@@ -318,6 +318,34 @@ export default function SubscriptionsPage() {
     [reload, refreshChart],
   );
 
+  const handleUpdateFrequency = useCallback(
+    async (identityId: number, frequency: SubscriptionFrequency) => {
+      try {
+        await updateSubscriptionIdentity(identityId, { frequency });
+        await reload();
+        refreshChart();
+        toast.success("Frequenz aktualisiert");
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Frequenz konnte nicht geändert werden");
+      }
+    },
+    [reload, refreshChart],
+  );
+
+  const handleRemoveManualMark = useCallback(
+    async (identityId: number) => {
+      try {
+        await deleteSubscriptionIdentity(identityId);
+        await reload();
+        refreshChart();
+        toast.success("Abo-Markierung entfernt");
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "Markierung konnte nicht entfernt werden");
+      }
+    },
+    [reload, refreshChart],
+  );
+
   const flatItems = useMemo<ListItem[]>(() => {
     const items: ListItem[] = [];
 
@@ -565,6 +593,8 @@ export default function SubscriptionsPage() {
                   handleTransactionClick(tx.date, tx.amount < 0 ? "expense" : "income")
                 }
                 onExcludeTransaction={handleExcludeTransaction}
+                onUpdateFrequency={handleUpdateFrequency}
+                onRemoveManualMark={handleRemoveManualMark}
               />
             );
           }}

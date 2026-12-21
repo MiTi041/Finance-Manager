@@ -11,6 +11,7 @@ import {
   Plus,
   RotateCcw,
   Trash2,
+  TriangleAlert,
   Undo2,
   X,
 } from "lucide-react";
@@ -22,9 +23,18 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Input } from "@/components/ui/input";
 import { SearchableSelect } from "@/components/searchable-select";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
   type Subscription,
+  type SubscriptionFrequency,
   type SubscriptionTransaction,
 } from "@/pages/subscriptions/hooks/use-subscriptions";
+import { subscriptionStatusLabel } from "@/lib/subscription-status";
 import { getServerBaseUrl, logoBackgroundClass } from "@/lib/bank/zahlungspartner-logo";
 import { type ZahlungspartnerRecord } from "@/lib/zahlungspartner";
 import { formatAmount, formatDate } from "@/lib/utils/format";
@@ -54,6 +64,8 @@ type Props = {
   onReactivateSubscription?: (identityId: number) => Promise<void>;
   onTransactionClick?: (tx: SubscriptionTransaction) => void;
   onExcludeTransaction?: (tx: SubscriptionTransaction) => Promise<void>;
+  onUpdateFrequency?: (identityId: number, frequency: SubscriptionFrequency) => Promise<void>;
+  onRemoveManualMark?: (identityId: number) => Promise<void>;
 };
 
 export function SubscriptionRow({
@@ -70,6 +82,8 @@ export function SubscriptionRow({
   onReactivateSubscription,
   onTransactionClick,
   onExcludeTransaction,
+  onUpdateFrequency,
+  onRemoveManualMark,
 }: Props) {
   const hasOverride =
     subscription._counterpartyName !== undefined &&
@@ -183,6 +197,26 @@ export function SubscriptionRow({
   const isDismissed = subscription.dismissed;
   const isHidden = isDismissed || subscription.ended;
 
+  const handleUpdateFrequency = async (value: string) => {
+    if (saving || !subscription.subscriptionIdentityId) return;
+    setSaving(true);
+    try {
+      await onUpdateFrequency?.(subscription.subscriptionIdentityId, value as SubscriptionFrequency);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRemoveManualMark = async () => {
+    if (saving || !subscription.subscriptionIdentityId) return;
+    setSaving(true);
+    try {
+      await onRemoveManualMark?.(subscription.subscriptionIdentityId);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleRestore = async () => {
     if (!onRestoreSubscription || !subscription.subscriptionIdentityId || saving) return;
     setSaving(true);
@@ -266,6 +300,11 @@ export function SubscriptionRow({
                   {subscription.frequencyLabel}
                 </Badge>
               )}
+              {!isHidden && subscription.manual ? (
+                <Badge variant="secondary" className="shrink-0 px-1.5 py-0 text-[10px] leading-4">
+                  {subscription.confirmed ? "Bestätigt" : "Manuell"}
+                </Badge>
+              ) : null}
             </div>
 
             {/* Statuszeile: Datum + genau ein Status-Chip (Priorität: fällig > bezahlt) */}
@@ -284,6 +323,31 @@ export function SubscriptionRow({
                   {paidLabel}
                 </span>
               )}
+              {!isHidden &&
+                subscription.manual &&
+                subscription.validationStatus &&
+                subscription.validationStatus !== "OK" ? (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span
+                        className={cn(
+                          chip,
+                          "bg-amber-500/10 text-amber-600 dark:text-amber-400",
+                        )}
+                      >
+                        <TriangleAlert className="size-3" />
+                        {subscriptionStatusLabel(subscription.validationStatus)}
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent side="top">
+                      {subscription.validationStatus === "OVERDUE"
+                        ? "Die nächste erwartete Buchung ist ausgeblieben."
+                        : subscription.validationStatus === "AMOUNT_CHANGED"
+                          ? "Die jüngste Buchung weicht betragsmäßig vom Abo ab."
+                          : "Der Rhythmus der Buchungen passt nicht zur gewählten Frequenz."}
+                    </TooltipContent>
+                  </Tooltip>
+                ) : null}
             </div>
           </div>
 
@@ -379,6 +443,35 @@ export function SubscriptionRow({
         <div className="border-b border-muted/60 bg-muted/20 text-sm">
           <div className="flex w-full flex-col">
             <div className="flex justify-end px-4 py-2 gap-2 border-b border-muted">
+              {subscription.manual && subscription.subscriptionIdentityId != null ? (
+                <>
+                  <Select
+                    value={subscription.frequency}
+                    onValueChange={(value) => void handleUpdateFrequency(value)}
+                    disabled={saving}
+                  >
+                    <SelectTrigger size="sm" className="w-[150px]">
+                      <SelectValue placeholder="Frequenz" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="MONTHLY">Monatlich</SelectItem>
+                      <SelectItem value="SEMI_ANNUAL">Halbjährlich</SelectItem>
+                      <SelectItem value="ANNUAL">Jährlich</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={saving}
+                    onClick={() => void handleRemoveManualMark()}
+                    className="text-muted-foreground hover:text-destructive"
+                  >
+                    <Trash2 className="size-3.5" />
+                    Markierung entfernen
+                  </Button>
+                </>
+              ) : null}
               {onEndSubscription && (
                 <Tooltip>
                   <TooltipTrigger asChild>
