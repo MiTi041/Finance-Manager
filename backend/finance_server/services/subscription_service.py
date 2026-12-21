@@ -9,7 +9,12 @@ from typing import Any
 
 from finance_server.core.database import get_connection
 from finance_server.db.references import resolve_zahlungspartner_logo
-from finance_server.db.transactions import fetch_transactions
+from finance_server.db.subscription_identities import (
+    create_subscription_identity,
+    list_subscription_identities,
+    update_subscription_identity,
+)
+from finance_server.db.transactions import fetch_transaction_by_id, fetch_transactions
 
 
 FREQUENCY_MONTHLY = "MONTHLY"
@@ -106,6 +111,101 @@ def _clean_cluster_by_day(
     return cleaned if len(cleaned) >= 2 else transactions
 
 
+def _load_enrichment_data() -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    # ── Preload IBAN → zahlungspartner map ──
+    iban_to_zahlungspartner: dict[str, dict[str, Any]] = {}
+    with get_connection() as connection:
+        rows = connection.execute(
+            """
+            SELECT i.iban, k.id, k.name, k.website, k.logo_url, k.local_logo_path,
+                   k.logo_background, k.logo_padding, k.is_company
+            FROM ibans i
+            INNER JOIN zahlungspartner k ON k.id = i.f_zahlungspartner_id
+            """
+        ).fetchall()
+        for row in rows:
+            iban_to_zahlungspartner[row["iban"]] = {
+                "id": row["id"],
+                "name": row["name"],
+                "website": row["website"],
+                "logo_url": row["logo_url"],
+                "local_logo_path": row["local_logo_path"],
+                "logo_background": row["logo_background"] or "dark",
+                "logo_padding": bool(row["logo_padding"]),
+                "is_company": bool(row["is_company"]),
+            }
+
+    # ── Preload all zahlungspartner for name-based fallback ──
+    with get_connection() as connection:
+        all_zahlungspartner_rows = connection.execute(
+            """
+            SELECT id, name, website, logo_url, local_logo_path,
+                   logo_background, logo_padding, is_company
+            FROM zahlungspartner
+            ORDER BY LENGTH(name) DESC
+            """
+        ).fetchall()
+    all_zahlungspartner = [
+        {
+            "id": row["id"],
+            "name": row["name"],
+            "website": row["website"],
+            "logo_url": row["logo_url"],
+            "local_logo_path": row["local_logo_path"],
+            "logo_background": row["logo_background"] or "dark",
+            "logo_padding": bool(row["logo_padding"]),
+            "is_company": bool(row["is_company"]),
+        }
+        for row in all_zahlungspartner_rows
+    ]
+    return iban_to_zahlungspartner, all_zahlungspartner
+
+
+def _enrich_transaction(
+    t: dict[str, Any],
+    iban_to_zahlungspartner: dict[str, dict[str, Any]],
+    all_zahlungspartner: list[dict[str, Any]],
+) -> tuple[str, dict[str, Any] | None]:
+    raw_name = t.get("applicant_name") or t.get("recipient_name") or ""
+    if not raw_name:
+        return "", None
+
+    iban = t.get("applicant_iban") or ""
+    normalized = _normalize_name(raw_name)
+
+    zahlungspartner = None
+
+    # IBAN-based zahlungspartner lookup
+    if iban and iban in iban_to_zahlungspartner:
+        zahlungspartner = iban_to_zahlungspartner[iban]
+
+    # Name-based fallback (on normalized name)
+    if zahlungspartner is None and normalized:
+        nl = normalized.lower()
+        best = None
+        best_len = 0
+        for k in all_zahlungspartner:
+            kn = (k.get("name") or "").lower()
+            if kn and kn in nl and len(kn) > best_len:
+                best = k
+                best_len = len(kn)
+        zahlungspartner = best
+
+    # The enriched name becomes the grouping key
+    if zahlungspartner and zahlungspartner["name"]:
+        enriched_name = zahlungspartner["name"]
+    else:
+        enriched_name = normalized or raw_name
+
+    return enriched_name, zahlungspartner
+
+
+def _amounts_close(a: float, b: float, tolerance: float = 0.10) -> bool:
+    if a <= 0 or b <= 0:
+        return False
+    return abs(a - b) <= tolerance * max(a, b)
+
+
 class SubscriptionService:
     def get_subscriptions(
         self,
@@ -135,52 +235,7 @@ class SubscriptionService:
         # ponytail: income and expenses both cluster; kept apart by sign in the grouping key
         bookings = [t for t in transactions if t.get("amount", 0) != 0]
 
-        # ── Preload IBAN → zahlungspartner map ──
-        iban_to_zahlungspartner: dict[str, dict[str, Any]] = {}
-        with get_connection() as connection:
-            rows = connection.execute(
-                """
-                SELECT i.iban, k.id, k.name, k.website, k.logo_url, k.local_logo_path,
-                       k.logo_background, k.logo_padding, k.is_company
-                FROM ibans i
-                INNER JOIN zahlungspartner k ON k.id = i.f_zahlungspartner_id
-                """
-            ).fetchall()
-            for row in rows:
-                iban_to_zahlungspartner[row["iban"]] = {
-                    "id": row["id"],
-                    "name": row["name"],
-                    "website": row["website"],
-                    "logo_url": row["logo_url"],
-                    "local_logo_path": row["local_logo_path"],
-                    "logo_background": row["logo_background"] or "dark",
-                    "logo_padding": bool(row["logo_padding"]),
-                    "is_company": bool(row["is_company"]),
-                }
-
-        # ── Preload all zahlungspartner for name-based fallback ──
-        with get_connection() as connection:
-            all_zahlungspartner_rows = connection.execute(
-                """
-                SELECT id, name, website, logo_url, local_logo_path,
-                       logo_background, logo_padding, is_company
-                FROM zahlungspartner
-                ORDER BY LENGTH(name) DESC
-                """
-            ).fetchall()
-        all_zahlungspartner = [
-            {
-                "id": row["id"],
-                "name": row["name"],
-                "website": row["website"],
-                "logo_url": row["logo_url"],
-                "local_logo_path": row["local_logo_path"],
-                "logo_background": row["logo_background"] or "dark",
-                "logo_padding": bool(row["logo_padding"]),
-                "is_company": bool(row["is_company"]),
-            }
-            for row in all_zahlungspartner_rows
-        ]
+        iban_to_zahlungspartner, all_zahlungspartner = _load_enrichment_data()
 
         # ── Preload category names ──
         with get_connection() as connection:
@@ -235,37 +290,11 @@ class SubscriptionService:
         # ── Step 1: Enrich every transaction with zahlungspartner + normalized name ──
         enriched_bookings: list[dict[str, Any]] = []
         for t in bookings:
-            raw_name = t.get("applicant_name") or t.get("recipient_name") or ""
-            if not raw_name:
+            enriched_name, zahlungspartner = _enrich_transaction(
+                t, iban_to_zahlungspartner, all_zahlungspartner
+            )
+            if not enriched_name:
                 continue
-
-            iban = t.get("applicant_iban") or ""
-            normalized = _normalize_name(raw_name)
-
-            zahlungspartner = None
-
-            # 1a. IBAN-based zahlungspartner lookup
-            if iban and iban in iban_to_zahlungspartner:
-                zahlungspartner = iban_to_zahlungspartner[iban]
-
-            # 1b. Name-based fallback (on normalized name)
-            if zahlungspartner is None and normalized:
-                nl = normalized.lower()
-                best = None
-                best_len = 0
-                for k in all_zahlungspartner:
-                    kn = (k.get("name") or "").lower()
-                    if kn and kn in nl and len(kn) > best_len:
-                        best = k
-                        best_len = len(kn)
-                zahlungspartner = best
-
-            # The enriched name becomes the grouping key
-            enriched_name: str
-            if zahlungspartner and zahlungspartner["name"]:
-                enriched_name = zahlungspartner["name"]
-            else:
-                enriched_name = normalized or raw_name
 
             t["_zahlungspartner"] = zahlungspartner
             t["_enriched_name"] = enriched_name
@@ -675,6 +704,74 @@ class SubscriptionService:
         results = selected
         results.sort(key=lambda r: r["nextDate"])
         return results
+
+    def create_manual_subscription(
+        self,
+        transaction_id: int,
+        frequency: str | None = None,
+        display_name: str | None = None,
+    ) -> dict[str, Any] | None:
+        transaction = fetch_transaction_by_id(transaction_id)
+        if transaction is None:
+            return None
+
+        amount = transaction.get("amount", 0)
+        if amount >= 0:
+            raise ValueError("Nur Ausgaben können als Abo markiert werden.")
+
+        resolved_frequency = FREQUENCY_MONTHLY if frequency is None else frequency
+        if resolved_frequency not in FREQUENCY_LABELS:
+            raise ValueError("Ungültige Frequenz.")
+
+        iban_to_zahlungspartner, all_zahlungspartner = _load_enrichment_data()
+        enriched_name, zahlungspartner = _enrich_transaction(
+            transaction, iban_to_zahlungspartner, all_zahlungspartner
+        )
+        if not enriched_name.strip():
+            raise ValueError("Zahlungspartner der Transaktion konnte nicht ermittelt werden.")
+
+        amount_abs = abs(amount)
+        existing = next(
+            (
+                identity
+                for identity in list_subscription_identities()
+                if identity["manual"]
+                and not identity["dismissed"]
+                and not identity["ended"]
+                and identity["counterpartyName"] == enriched_name
+                and (
+                    _amounts_close(float(identity["amount"]), amount_abs)
+                    or identity["anchorTransactionId"] == transaction_id
+                )
+            ),
+            None,
+        )
+
+        if existing is not None:
+            update_payload: dict[str, Any] = {
+                "dismissed": False,
+                "ended": False,
+                "manual": True,
+                "frequency": resolved_frequency,
+                "anchorTransactionId": transaction_id,
+            }
+            if display_name is not None:
+                update_payload["displayName"] = display_name
+            return update_subscription_identity(existing["id"], update_payload)
+
+        return create_subscription_identity(
+            {
+                "counterpartyName": enriched_name,
+                "amount": amount_abs,
+                "displayName": display_name,
+                "zahlungspartnerId": zahlungspartner["id"] if zahlungspartner else None,
+                "dismissed": False,
+                "ended": False,
+                "manual": True,
+                "frequency": resolved_frequency,
+                "anchorTransactionId": transaction_id,
+            }
+        )
 
     def _income_subscriptions(
         self,

@@ -10,6 +10,7 @@ from finance_server.db.subscription_identities import (
     update_subscription_identity,
 )
 from finance_server.db.transactions import fetch_transaction_by_id
+from finance_server.services.subscription_service import SubscriptionService
 
 
 def _patch_identity_db(monkeypatch, test_db):
@@ -97,3 +98,79 @@ def test_fetch_transaction_by_id(monkeypatch, test_db):
     assert tx["id"] == tx_id
     assert tx["amount"] == -25.0
     assert fetch_transaction_by_id(999_999) is None
+
+
+def _patch_service(monkeypatch, test_db):
+    monkeypatch.setattr(
+        "finance_server.services.subscription_service.get_connection", lambda: test_db
+    )
+    monkeypatch.setattr("finance_server.db.transactions.get_connection", lambda: test_db)
+    monkeypatch.setattr("finance_server.db.subscription_identities.get_connection", lambda: test_db)
+    monkeypatch.setattr(
+        "finance_server.services.allocation_service.get_connection", lambda: test_db
+    )
+    monkeypatch.setattr("finance_server.api.subscriptions.get_connection", lambda: test_db)
+
+
+def test_create_manual_subscription_from_expense(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    tx_id = _insert_tx(test_db, name="Gym", amount=-25.0)
+    identity = SubscriptionService().create_manual_subscription(tx_id)
+    assert identity["manual"] is True
+    assert identity["counterpartyName"] == "Gym"
+    assert identity["amount"] == 25.0
+    assert identity["frequency"] == "MONTHLY"
+    assert identity["anchorTransactionId"] == tx_id
+
+
+def test_create_manual_subscription_rejects_income(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    income = _insert_tx(test_db, name="Gehalt", amount=2500.0)
+    zero = _insert_tx(test_db, name="Null", amount=0.0)
+    with pytest.raises(ValueError):
+        SubscriptionService().create_manual_subscription(income)
+    with pytest.raises(ValueError):
+        SubscriptionService().create_manual_subscription(zero)
+
+
+def test_create_manual_subscription_rejects_invalid_frequency(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    tx_id = _insert_tx(test_db, name="Gym", amount=-25.0)
+    with pytest.raises(ValueError):
+        SubscriptionService().create_manual_subscription(tx_id, frequency="DAILY")
+
+
+def test_create_manual_subscription_missing_transaction(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    assert SubscriptionService().create_manual_subscription(999_999) is None
+
+
+def test_create_manual_subscription_reactivates_and_preserves(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    tx_id = _insert_tx(test_db, name="Gym", amount=-25.0)
+    create_subscription_identity(
+        {
+            "counterpartyName": "Gym",
+            "amount": 25.0,
+            "displayName": "Fitness",
+            "dismissed": True,
+        }
+    )
+    identity = SubscriptionService().create_manual_subscription(tx_id, frequency="ANNUAL")
+    assert identity["manual"] is True
+    assert identity["dismissed"] is False
+    assert identity["ended"] is False
+    assert identity["frequency"] == "ANNUAL"
+    assert identity["displayName"] == "Fitness"
+
+
+def test_create_manual_subscription_reuses_close_manual_identity(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    first = _insert_tx(test_db, name="Gym", amount=-25.0, days_ago=30)
+    second = _insert_tx(test_db, name="Gym", amount=-26.0)
+    service = SubscriptionService()
+    a = service.create_manual_subscription(first)
+    b = service.create_manual_subscription(second, frequency="ANNUAL")
+    assert b["id"] == a["id"]
+    assert b["frequency"] == "ANNUAL"
+    assert b["anchorTransactionId"] == second
