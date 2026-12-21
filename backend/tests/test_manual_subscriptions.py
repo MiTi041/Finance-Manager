@@ -124,18 +124,27 @@ def test_create_manual_subscription_from_expense(monkeypatch, test_db):
     tx_id = _insert_tx(test_db, name="Gym", amount=-25.0)
     identity = SubscriptionService().create_manual_subscription(tx_id)
     assert identity["manual"] is True
+    assert identity["direction"] == "expense"
     assert identity["counterpartyName"] == "Gym"
     assert identity["amount"] == 25.0
     assert identity["frequency"] == "MONTHLY"
     assert identity["anchorTransactionId"] == tx_id
 
 
-def test_create_manual_subscription_rejects_income(monkeypatch, test_db):
+def test_create_manual_subscription_allows_income(monkeypatch, test_db):
     _patch_service(monkeypatch, test_db)
-    income = _insert_tx(test_db, name="Gehalt", amount=2500.0)
+    tx_id = _insert_tx(test_db, name="Gehalt", amount=2500.0)
+    identity = SubscriptionService().create_manual_subscription(tx_id)
+    assert identity["manual"] is True
+    assert identity["direction"] == "income"
+    assert identity["amount"] == 2500.0
+    assert identity["frequency"] == "MONTHLY"
+    assert identity["anchorTransactionId"] == tx_id
+
+
+def test_create_manual_subscription_rejects_zero_amount(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
     zero = _insert_tx(test_db, name="Null", amount=0.0)
-    with pytest.raises(ValueError):
-        SubscriptionService().create_manual_subscription(income)
     with pytest.raises(ValueError):
         SubscriptionService().create_manual_subscription(zero)
 
@@ -330,12 +339,22 @@ def test_api_create_manual_subscription(monkeypatch, test_db):
     assert result["displayName"] == "Studio"
 
 
+def test_api_create_manual_subscription_accepts_income(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    tx_id = _insert_tx(test_db, name="Gehalt", amount=2500.0)
+    result = create_manual_subscription(
+        {"transactionId": tx_id, "frequency": "MONTHLY"}, service=SubscriptionService()
+    )
+    assert result["direction"] == "income"
+    assert result["amount"] == 2500.0
+
+
 def test_api_create_manual_subscription_errors(monkeypatch, test_db):
     _patch_service(monkeypatch, test_db)
-    income = _insert_tx(test_db, name="Gehalt", amount=100.0)
+    zero = _insert_tx(test_db, name="Null", amount=0.0)
     expense = _insert_tx(test_db, name="Gym", amount=-25.0)
     with pytest.raises(HTTPException) as err:
-        create_manual_subscription({"transactionId": income}, service=SubscriptionService())
+        create_manual_subscription({"transactionId": zero}, service=SubscriptionService())
     assert err.value.status_code == 400
     with pytest.raises(HTTPException) as err:
         create_manual_subscription({"transactionId": 999_999}, service=SubscriptionService())

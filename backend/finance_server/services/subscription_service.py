@@ -959,8 +959,9 @@ class SubscriptionService:
             return None
 
         amount = transaction.get("amount", 0)
-        if amount >= 0:
-            raise ValueError("Nur Ausgaben können als Abo markiert werden.")
+        if amount == 0:
+            raise ValueError("Buchungen ohne Betrag können nicht als Abo markiert werden.")
+        direction = "income" if amount > 0 else "expense"
 
         resolved_frequency = FREQUENCY_MONTHLY if frequency is None else frequency
         if not isinstance(resolved_frequency, str) or resolved_frequency not in FREQUENCY_LABELS:
@@ -982,6 +983,7 @@ class SubscriptionService:
                 and not identity["dismissed"]
                 and not identity["ended"]
                 and identity["counterpartyName"] == enriched_name
+                and (identity.get("direction") or "expense") == direction
                 and (
                     _amounts_close(float(identity["amount"]), amount_abs)
                     or identity["anchorTransactionId"] == transaction_id
@@ -997,6 +999,7 @@ class SubscriptionService:
                 "manual": True,
                 "frequency": resolved_frequency,
                 "anchorTransactionId": transaction_id,
+                "direction": direction,
             }
             if display_name is not None:
                 update_payload["displayName"] = display_name
@@ -1014,6 +1017,7 @@ class SubscriptionService:
                 "manual": True,
                 "frequency": resolved_frequency,
                 "anchorTransactionId": transaction_id,
+                "direction": direction,
             }
         )
 
