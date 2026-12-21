@@ -67,6 +67,7 @@ export interface SubscriptionIdentity {
   ended: boolean;
   manual: boolean;
   frequency: SubscriptionFrequency | null;
+  direction?: "income" | "expense" | null;
   anchorTransactionId: number | null;
   createdAt?: string;
   updatedAt?: string;
