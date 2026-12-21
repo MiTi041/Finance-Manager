@@ -113,12 +113,21 @@ def create_subscription_identity(payload: dict[str, Any]) -> dict[str, Any]:
             VALUES (?, ?, COALESCE(?, ?), ?, ?, ?, ?, ?, ?)
             ON CONFLICT(counterparty_name, amount) DO UPDATE SET
                 display_name = COALESCE(?, subscription_identities.display_name),
-                f_zahlungspartner_id = COALESCE(excluded.f_zahlungspartner_id, subscription_identities.f_zahlungspartner_id),
+                f_zahlungspartner_id = COALESCE(
+                    excluded.f_zahlungspartner_id,
+                    subscription_identities.f_zahlungspartner_id
+                ),
                 dismissed = excluded.dismissed,
                 ended = excluded.ended,
-                manual = CASE WHEN subscription_identities.manual = 1 OR excluded.manual = 1 THEN 1 ELSE 0 END,
+                manual = CASE
+                    WHEN subscription_identities.manual = 1 OR excluded.manual = 1 THEN 1
+                    ELSE 0
+                END,
                 frequency = COALESCE(excluded.frequency, subscription_identities.frequency),
-                anchor_transaction_id = COALESCE(excluded.anchor_transaction_id, subscription_identities.anchor_transaction_id),
+                anchor_transaction_id = COALESCE(
+                    excluded.anchor_transaction_id,
+                    subscription_identities.anchor_transaction_id
+                ),
                 updated_at = CURRENT_TIMESTAMP
             """,
             (
