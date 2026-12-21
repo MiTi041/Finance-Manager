@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ChevronDown, HashIcon } from "lucide-react";
 import { formatAmount } from "@/lib/utils/format";
+import { IncomeEventDatesInfo } from "../income-event-dates-info";
 
 const bucketTags: Record<string, string> = {
   bafoeg: "tag.bafoegschulden",
@@ -37,13 +38,14 @@ type Props = {
   requiredMonthlyRate: number | null | undefined;
   monthEinzahlungen: number | null | undefined;
   incomeEventsLeft: number | null | undefined;
+  incomeEventDates: string[] | null | undefined;
 };
 
 export function BucketDetails(props: Props) {
   const {
     hasDetails, hasEmergencyGoal, hasBafoegGoal, bucketType,
     monthsLeft, bafoegOutstanding, requiredMonthlyRate,
-    monthEinzahlungen, incomeEventsLeft,
+    monthEinzahlungen, incomeEventsLeft, incomeEventDates,
   } = props;
   const [detailsOpen, setDetailsOpen] = useState(false);
 
@@ -89,7 +91,15 @@ export function BucketDetails(props: Props) {
                 <DetailRow label="Noch nötig bei aktueller Rate" value={formatMonthsLeft(monthsLeft)} />
               )}
               {incomeEventsLeft != null && (
-                <DetailRow label="Erwartete Einkommen bis Zieldatum" value={incomeEventsLeft} />
+                <DetailRow
+                  label="Erwartete Einkommen bis Zieldatum"
+                  value={
+                    <span className="flex items-center gap-1">
+                      {incomeEventsLeft}
+                      <IncomeEventDatesInfo dates={incomeEventDates} align="end" />
+                    </span>
+                  }
+                />
               )}
             </>
           )}

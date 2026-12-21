@@ -18,7 +18,7 @@ from finance_server.db.savings import (
     get_saved_amount, get_month_amount,
     get_saved_breakdown, get_month_breakdown,
     get_savings_breakdown, get_savings_month_breakdown,
-    get_income_payout_days, count_income_events_until,
+    get_income_payout_days, income_event_dates_until,
     get_bafoeg_breakdown, get_bafoeg_month_einzahlungen,
     sender_filter,
 )
@@ -327,8 +327,12 @@ class AllocationService:
                         req_rate = self._compute_bafoeg_rate(run["month"], saved_before_month)
                         if req_rate is not None:
                             payout_days = get_income_payout_days(run["month"])
-                            future = count_income_events_until(bafoeg_cfg["payout_date"], payout_days, f"{run['month']}-01", min_result=0)
+                            future_dates = income_event_dates_until(
+                                bafoeg_cfg["payout_date"], payout_days, f"{run['month']}-01"
+                            )
+                            future = len(future_dates)
                             bucket["future_income_events"] = future
+                            bucket["future_income_dates"] = future_dates
                             bucket["income_events_left"] = max(1, future)
                             bucket["required_monthly_rate"] = round(req_rate, 2)
                             bucket["months_left"] = bucket["income_events_left"]
@@ -711,13 +715,11 @@ class AllocationService:
         required_rate = None
         income_events_left = None
         future = 0
+        future_dates: list[str] = []
         if target_amount and target_date:
-            month_einz = month_breakdown.get("einzahlungen", 0.0)
-            month_versch = month_breakdown.get("verschuldung", 0.0)
-            einzahlungen_before = max(0.0, einzahlungen_total - month_einz)
-            verschuldung_before = max(0.0, verschuldung_total - month_versch)
-            remaining = max(0.0, target_amount_f - einzahlungen_before + verschuldung_before)
-            future = count_income_events_until(target_date, payout_days, from_date, min_result=0)
+            remaining = max(0.0, target_amount_f - einzahlungen_total + verschuldung_total)
+            future_dates = income_event_dates_until(target_date, payout_days, from_date)
+            future = len(future_dates)
             income_events_left = max(1, future)
             required_rate = 0.0 if remaining == 0.0 else round(remaining / income_events_left, 2)
         else:
@@ -732,6 +734,7 @@ class AllocationService:
             "required_monthly_rate": required_rate,
             "income_events_left": income_events_left,
             "future_income_events": future,
+            "future_income_dates": future_dates,
             "recipient_logo_url": partner["logo_url"] if partner else None,
             "recipient_logo_background": partner["logo_background"] if partner else "dark",
             "recipient_logo_padding": bool(partner["logo_padding"]) if partner else False,

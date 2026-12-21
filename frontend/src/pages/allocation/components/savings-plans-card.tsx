@@ -8,7 +8,6 @@ import {
   GraduationCap,
   HashIcon,
   Home,
-  Info,
   Loader2,
   MoreVertical,
   Pencil,
@@ -32,6 +31,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PayoutSlider } from "./payout-slider";
+import { IncomeEventDatesInfo } from "./income-event-dates-info";
 import { SavingsPlanDatePickerInput } from "./savings-plan-date-picker-input";
 import { PrimaryOptionBadge, SearchableSelect } from "@/components/searchable-select";
 import { BankLogo, RecipientLogo } from "@/components/bank-logo";
@@ -51,6 +51,7 @@ import {
   formatDateInputValue,
   parseIsoDate,
   countIncomeEventsUntil,
+  incomeEventDatesUntil,
   effectivePayoutDays,
 } from "../utils";
 
@@ -220,13 +221,14 @@ function PlanFormFields({
 
   const hasTargetInput = values.targetAmount.trim() !== "" && values.targetDate != null;
 
-  const incomeEvents = (() => {
+  const incomeDates = (() => {
     const targetDate = values.targetDate;
     if (!targetDate) return null;
     const fromDate = parseIsoDate(`${currentMonth}-01`);
     if (!fromDate || targetDate <= fromDate) return null;
-    return countIncomeEventsUntil(targetDate, payoutDays, fromDate, 0, holidays);
+    return incomeEventDatesUntil(targetDate, payoutDays, fromDate, holidays);
   })();
+  const incomeEvents = incomeDates ? incomeDates.length : null;
 
   const rateExceedsBudget =
     computedRate != null && existingTotal + computedRate > availableForSavings + 0.001;
@@ -321,7 +323,12 @@ function PlanFormFields({
                 <p className="text-xs text-muted-foreground">
                   Erwartete Einkommen bis zum Zieldatum
                 </p>
-                <p className="font-medium">{incomeEvents === 0 ? "Keins" : incomeEvents}</p>
+                <p className="flex items-center gap-1 font-medium">
+                  {incomeEvents === 0 ? "Keins" : incomeEvents}
+                  {incomeDates != null && (
+                    <IncomeEventDatesInfo dates={incomeDates.map(formatDateInputValue)} />
+                  )}
+                </p>
               </div>
             </div>
             {rateExceedsBudget && (
@@ -1042,7 +1049,10 @@ export function SavingsPlansCard({
                 </div>
                 {plan.future_income_events != null && (
                   <div className="flex items-start gap-2 rounded-md border border-blue-500/20 bg-blue-500/10 px-3 py-2 text-xs">
-                    <Info className="mt-0.5 size-4 shrink-0 text-blue-600 dark:text-blue-400" />
+                    <IncomeEventDatesInfo
+                      dates={plan.future_income_dates}
+                      className="mt-0.5 size-4 text-blue-600 dark:text-blue-400"
+                    />
                     <div className="space-y-0.5">
                       <p className="font-medium text-foreground">
                         {plan.future_income_events === 0
@@ -1218,7 +1228,7 @@ export function SavingsPlansCard({
               currentMonth={currentMonth}
               payoutDays={payoutDays}
               holidays={holidaySet}
-              savedAmount={(editingPlan?.saved_amount ?? 0) - (editingPlan?.this_month ?? 0)}
+              savedAmount={editingPlan?.saved_amount ?? 0}
               entnahmenTotal={editingPlan?.saved_entnahmen ?? 0}
             />
             {editError && (

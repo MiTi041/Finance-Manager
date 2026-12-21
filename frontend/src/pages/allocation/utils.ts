@@ -34,17 +34,15 @@ function lastWorkingDay(year: number, month: number, holidays: Set<string>): Dat
   return pd;
 }
 
-// Mirror of backend db.savings.count_income_events_until
-export function countIncomeEventsUntil(
+export function incomeEventDatesUntil(
   targetDate: Date,
   payoutDays: number[],
   fromDate: Date,
-  minResult = 1,
   holidays: Set<string> = new Set(),
-): number {
-  if (targetDate <= fromDate) return minResult;
+): Date[] {
+  if (targetDate <= fromDate) return [];
   const days = payoutDays.length > 0 ? payoutDays : [1];
-  let result = 0;
+  const result: Date[] = [];
   const cursor = new Date(fromDate.getFullYear(), fromDate.getMonth(), 1);
   const end = new Date(targetDate.getFullYear(), targetDate.getMonth(), 1);
   while (cursor <= end) {
@@ -56,10 +54,24 @@ export function countIncomeEventsUntil(
       return new Date(cursor.getFullYear(), cursor.getMonth(), Math.min(day, last));
     });
     const pd = new Date(Math.max(...candidates.map((d) => d.getTime())));
-    if (fromDate <= pd && pd <= targetDate) result += 1;
+    if (fromDate <= pd && pd <= targetDate) result.push(pd);
     cursor.setMonth(cursor.getMonth() + 1);
   }
-  return Math.max(minResult, result);
+  return result;
+}
+
+// Mirror of backend db.savings.count_income_events_until
+export function countIncomeEventsUntil(
+  targetDate: Date,
+  payoutDays: number[],
+  fromDate: Date,
+  minResult = 1,
+  holidays: Set<string> = new Set(),
+): number {
+  return Math.max(
+    minResult,
+    incomeEventDatesUntil(targetDate, payoutDays, fromDate, holidays).length,
+  );
 }
 
 // Only the latest payout date per month matters (e.g. [15, -1] → last working day)

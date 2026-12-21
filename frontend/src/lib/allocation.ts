@@ -39,6 +39,7 @@ export type AllocationRunBucket = {
   required_monthly_rate?: number;
   income_events_left?: number;
   future_income_events?: number;
+  future_income_dates?: string[];
 };
 
 export type SavingsPlan = {
@@ -61,6 +62,7 @@ export type SavingsPlan = {
   required_monthly_rate: number | null;
   income_events_left: number | null;
   future_income_events?: number | null;
+  future_income_dates?: string[] | null;
   recipient_logo_url?: string | null;
   recipient_logo_background?: LogoBackground;
   recipient_logo_padding?: boolean;

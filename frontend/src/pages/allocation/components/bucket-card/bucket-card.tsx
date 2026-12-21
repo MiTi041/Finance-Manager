@@ -379,6 +379,7 @@ export function BucketCard({
           requiredMonthlyRate={bucket.required_monthly_rate}
           monthEinzahlungen={bucket.month_einzahlungen}
           incomeEventsLeft={bucket.future_income_events}
+          incomeEventDates={bucket.future_income_dates}
         />
 
         {!isInfoOnly && (

@@ -300,15 +300,15 @@ def _classify_group(dates: list[str], state: str) -> int | None:
     return min(last3[-1].day, 28)
 
 
-def count_income_events_until(
-    target_date: str, payout_days: list[int], from_date: str | None = None, min_result: int = 1
-) -> int:
+def income_event_dates_until(
+    target_date: str, payout_days: list[int], from_date: str | None = None
+) -> list[str]:
     now = datetime.strptime(from_date, "%Y-%m-%d").date() if from_date else datetime.now().date()
     td = datetime.strptime(target_date, "%Y-%m-%d").date()
     if td <= now:
-        return min_result
+        return []
     state = get_holiday_state()
-    result = 0
+    dates: list[str] = []
     cursor = now.replace(day=1)
     end = td.replace(day=1)
     while cursor <= end:
@@ -320,8 +320,15 @@ def count_income_events_until(
         ]
         pd = max(candidates)
         if now <= pd <= td:
-            result += 1
+            dates.append(pd.isoformat())
         y = cursor.year + (cursor.month // 12)
         m = cursor.month % 12 + 1
         cursor = cursor.replace(year=y, month=m)
+    return dates
+
+
+def count_income_events_until(
+    target_date: str, payout_days: list[int], from_date: str | None = None, min_result: int = 1
+) -> int:
+    result = len(income_event_dates_until(target_date, payout_days, from_date))
     return max(min_result, result)

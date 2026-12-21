@@ -16,6 +16,7 @@ from finance_server.db.savings import (
     get_bafoeg_breakdown,
     get_bafoeg_month_einzahlungen,
     get_saved_breakdown,
+    income_event_dates_until,
     sender_filter,
 )
 from finance_server.services.allocation_service import AllocationService, _sender_ibans
@@ -709,6 +710,8 @@ class TestEnrichSavingsPlan:
         einzahlungen: float | None = None,
         verschuldung: float = 0.0,
         entnahmen: float = 0.0,
+        month_einzahlungen: float = 0.0,
+        month_verschuldung: float = 0.0,
     ) -> dict[str, Any]:
         service = AllocationService()
         with ExitStack() as stack:
@@ -724,9 +727,17 @@ class TestEnrichSavingsPlan:
             ))
             stack.enter_context(patch(
                 "finance_server.services.allocation_service.get_savings_month_breakdown",
-                return_value={"einzahlungen": 0.0, "verschuldung": 0.0, "entnahmen": 0.0, "saldo": 0.0},
+                return_value={
+                    "einzahlungen": month_einzahlungen,
+                    "verschuldung": month_verschuldung,
+                    "entnahmen": 0.0,
+                    "saldo": month_einzahlungen - month_verschuldung,
+                },
             ))
-            stack.enter_context(patch("finance_server.services.allocation_service.count_income_events_until", return_value=count))
+            stack.enter_context(patch(
+                "finance_server.services.allocation_service.income_event_dates_until",
+                return_value=[f"2026-09-{i + 1:02d}" for i in range(count)],
+            ))
             return service._enrich_savings_plan(self._plan(created_at), month)
 
     def test_recipient_logo_fields_resolved(self):
@@ -748,7 +759,10 @@ class TestEnrichSavingsPlan:
                 "finance_server.services.allocation_service.get_savings_month_breakdown",
                 return_value={"einzahlungen": 0.0, "verschuldung": 0.0, "entnahmen": 0.0, "saldo": 0.0},
             ))
-            stack.enter_context(patch("finance_server.services.allocation_service.count_income_events_until", return_value=2))
+            stack.enter_context(patch(
+                "finance_server.services.allocation_service.income_event_dates_until",
+                return_value=["2026-08-28", "2026-09-28"],
+            ))
             stack.enter_context(patch("finance_server.services.allocation_service.get_zahlungspartner_by_iban", return_value=partner))
             result = service._enrich_savings_plan(plan, "2026-08")
         assert result["recipient_logo_url"] == partner["logo_url"]
@@ -786,8 +800,8 @@ class TestEnrichSavingsPlan:
             ))
             stack.enter_context(
                 patch(
-                    "finance_server.services.allocation_service.count_income_events_until",
-                    return_value=2,
+                    "finance_server.services.allocation_service.income_event_dates_until",
+                    return_value=["2026-08-28", "2026-09-28"],
                 )
             )
             service._enrich_savings_plan(plan, "2026-08")
@@ -805,6 +819,47 @@ class TestEnrichSavingsPlan:
         assert result["income_events_left"] == 1
         assert result["future_income_events"] == 1
         assert result["required_monthly_rate"] == 1000.0
+
+    def test_current_month_deposit_counts_toward_remaining(self):
+        # Ziel 200, 50 € diesen Monat eingezahlt, 3 erwartete Einkommen → 150 / 3 = 50
+        plan = self._plan("2026-12-01T10:00:00+00:00")
+        plan["target_amount"] = 200.0
+        plan["target_date"] = "2027-03-02"
+        service = AllocationService()
+        with ExitStack() as stack:
+            stack.enter_context(patch(
+                "finance_server.services.allocation_service.get_income_payout_days",
+                return_value=[31],
+            ))
+            stack.enter_context(patch(
+                "finance_server.services.allocation_service.get_savings_breakdown",
+                return_value={"einzahlungen": 50.0, "verschuldung": 0.0, "entnahmen": 0.0, "saldo": 50.0},
+            ))
+            stack.enter_context(patch(
+                "finance_server.services.allocation_service.get_savings_month_breakdown",
+                return_value={"einzahlungen": 50.0, "verschuldung": 0.0, "entnahmen": 0.0, "saldo": 50.0},
+            ))
+            expected_dates = ["2026-12-31", "2027-01-31", "2027-02-28"]
+            stack.enter_context(patch(
+                "finance_server.services.allocation_service.income_event_dates_until",
+                return_value=expected_dates,
+            ))
+            result = service._enrich_savings_plan(plan, "2026-12")
+        assert result["future_income_events"] == 3
+        assert result["future_income_dates"] == expected_dates
+        assert result["required_monthly_rate"] == 50.0
+
+    def test_current_month_verschuldung_increases_remaining(self):
+        # 800 eingezahlt, 300 diesen Monat zurückgeholt, Ziel 1000 → Rest 500 / 1 = 500
+        result = self._enrich(
+            "2026-07-05T10:00:00+00:00",
+            "2026-08",
+            count=1,
+            saved=800.0,
+            verschuldung=300.0,
+            month_verschuldung=300.0,
+        )
+        assert result["required_monthly_rate"] == 500.0
 
     def test_completed_when_target_reached(self):
         result = self._enrich("2026-07-05T10:00:00+00:00", "2026-08", count=1, saved=1000.0)
@@ -855,7 +910,10 @@ class TestEnrichSavingsPlanEntnahme:
                 "finance_server.services.allocation_service.get_savings_month_breakdown",
                 return_value={"einzahlungen": 0.0, "verschuldung": 0.0, "entnahmen": 0.0, "saldo": 0.0},
             ))
-            stack.enter_context(patch("finance_server.services.allocation_service.count_income_events_until", return_value=0))
+            stack.enter_context(patch(
+                "finance_server.services.allocation_service.income_event_dates_until",
+                return_value=[],
+            ))
             return service._enrich_savings_plan(self._plan(), "2026-08")
 
     def test_entnahme_reduces_target_and_saved(self):
@@ -896,6 +954,13 @@ class TestCountIncomeEventsUntil:
 
     def test_payout_within_window_counts(self):
         assert count_income_events_until("2026-08-31", [28], "2026-08-01", min_result=0) == 1
+
+    def test_income_event_dates_lists_exact_dates(self):
+        assert income_event_dates_until("2027-03-02", [31], "2026-12-01") == [
+            "2026-12-31",
+            "2027-01-31",
+            "2027-02-28",
+        ]
 
 
 class TestClassifyGroup:
@@ -1117,7 +1182,13 @@ class TestSenderScopedBuckets:
 
 
 class TestBuildRunResponseSenderScope:
-    def _run_bucket(self, test_db, bucket_type: str, rows: list[tuple[float, str, str]]):
+    def _run_bucket(
+        self,
+        test_db,
+        bucket_type: str,
+        rows: list[tuple[float, str, str]],
+        bafoeg_cfg: dict | None = None,
+    ):
         for amount, purpose, iban in rows:
             test_db.execute(
                 "INSERT INTO umsaetze (amount, purpose, date, entry_date, account_iban, transaction_hash) "
@@ -1140,12 +1211,34 @@ class TestBuildRunResponseSenderScope:
             patch("finance_server.db.savings.get_connection", lambda: test_db),
             patch("finance_server.services.allocation_service.db.get_run_buckets", return_value=run_buckets),
             patch("finance_server.services.allocation_service.db.list_buckets", return_value=config),
-            patch("finance_server.services.allocation_service.db.get_bafoeg_config", return_value=None),
+            patch("finance_server.services.allocation_service.db.get_bafoeg_config", return_value=bafoeg_cfg),
             patch("finance_server.services.allocation_service.list_plans", return_value=[]),
             patch("finance_server.services.allocation_service.get_income_payout_days", return_value=[1]),
             patch("finance_server.services.allocation_service.holiday_dates", return_value=[]),
         ):
             return service._build_run_response(run)["buckets"][0]
+
+    def test_bafoeg_bucket_includes_income_event_dates(self, test_db):
+        cfg = {
+            "total_debt": 10000.0,
+            "interest_rate": 2.5,
+            "payout_date": "2027-03-02",
+            "current_balance": 1000.0,
+            "anlagezinsen": 0.0,
+        }
+        bucket = self._run_bucket(test_db, "bafoeg", [], bafoeg_cfg=cfg)
+        assert bucket["future_income_events"] == 9
+        assert bucket["future_income_dates"] == [
+            "2026-07-01",
+            "2026-08-01",
+            "2026-09-01",
+            "2026-10-01",
+            "2026-11-01",
+            "2026-12-01",
+            "2027-01-01",
+            "2027-02-01",
+            "2027-03-01",
+        ]
 
     def test_transferred_ignores_non_sender_account(self, test_db):
         bucket = self._run_bucket(test_db, "donation", [
