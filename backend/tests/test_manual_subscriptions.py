@@ -3,13 +3,20 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 import pytest
+from fastapi import HTTPException
 
+from finance_server.api.subscription_identities import (
+    delete_identity as delete_identity_endpoint,
+    patch_identity,
+)
+from finance_server.api.subscriptions import create_manual_subscription
 from finance_server.db.subscription_identities import (
     create_subscription_identity,
     get_subscription_identity,
     update_subscription_identity,
 )
 from finance_server.db.transactions import fetch_transaction_by_id
+from finance_server.services.subscription_identity_service import SubscriptionIdentityService
 from finance_server.services.subscription_service import SubscriptionService
 
 
@@ -296,3 +303,52 @@ def test_manual_subscriptions_do_not_double_count(monkeypatch, test_db):
     subs = SubscriptionService().get_subscriptions()
     all_ids = [tid for sub in subs for tid in sub["transactionIds"]]
     assert all_ids.count(tx) == 1
+
+
+def test_api_create_manual_subscription(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    tx_id = _insert_tx(test_db, name="Gym", amount=-25.0)
+    result = create_manual_subscription(
+        {"transactionId": tx_id, "frequency": "ANNUAL", "displayName": "Studio"},
+        service=SubscriptionService(),
+    )
+    assert result["manual"] is True
+    assert result["frequency"] == "ANNUAL"
+    assert result["displayName"] == "Studio"
+
+
+def test_api_create_manual_subscription_errors(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    income = _insert_tx(test_db, name="Gehalt", amount=100.0)
+    expense = _insert_tx(test_db, name="Gym", amount=-25.0)
+    with pytest.raises(HTTPException) as err:
+        create_manual_subscription({"transactionId": income}, service=SubscriptionService())
+    assert err.value.status_code == 400
+    with pytest.raises(HTTPException) as err:
+        create_manual_subscription({"transactionId": 999_999}, service=SubscriptionService())
+    assert err.value.status_code == 404
+    with pytest.raises(HTTPException) as err:
+        create_manual_subscription(
+            {"transactionId": expense, "frequency": "DAILY"}, service=SubscriptionService()
+        )
+    assert err.value.status_code == 400
+
+
+def test_api_patch_frequency(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    tx_id = _insert_tx(test_db, name="Gym", amount=-25.0)
+    created = SubscriptionService().create_manual_subscription(tx_id)
+    updated = patch_identity(
+        created["id"], {"frequency": "SEMI_ANNUAL"}, service=SubscriptionIdentityService()
+    )
+    assert updated["frequency"] == "SEMI_ANNUAL"
+
+
+def test_api_delete_manual_mark(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    tx_id = _insert_tx(test_db, name="Gym", amount=-25.0)
+    created = SubscriptionService().create_manual_subscription(tx_id)
+    deleted = delete_identity_endpoint(created["id"], service=SubscriptionIdentityService())
+    assert deleted == {"deleted": True}
+    assert get_subscription_identity(created["id"]) is None
+    assert SubscriptionService().get_subscriptions() == []

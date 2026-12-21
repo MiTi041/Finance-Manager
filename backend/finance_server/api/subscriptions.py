@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query, Path as ApiPath
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Path as ApiPath
 
 from finance_server.core.database import get_connection
 
@@ -52,3 +52,28 @@ def get_subscriptions(
         "count": len(subscriptions),
         "subscriptions": subscriptions,
     }
+
+
+@router.post("/db/subscriptions/manual")
+def create_manual_subscription(
+    payload: dict[str, Any] = Body(...),
+    service: SubscriptionService = Depends(get_subscription_service),
+) -> dict[str, Any]:
+    transaction_id = payload.get("transactionId")
+    if (
+        not isinstance(transaction_id, int)
+        or isinstance(transaction_id, bool)
+        or transaction_id < 1
+    ):
+        raise HTTPException(status_code=400, detail="transactionId ist erforderlich.")
+    try:
+        record = service.create_manual_subscription(
+            transaction_id,
+            frequency=payload.get("frequency"),
+            display_name=payload.get("displayName"),
+        )
+    except ValueError as err:
+        raise HTTPException(status_code=400, detail=str(err)) from err
+    if record is None:
+        raise HTTPException(status_code=404, detail="Transaktion nicht gefunden")
+    return record
