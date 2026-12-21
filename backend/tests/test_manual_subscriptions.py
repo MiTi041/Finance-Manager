@@ -370,3 +370,46 @@ def test_api_delete_manual_mark(monkeypatch, test_db):
     assert deleted == {"deleted": True}
     assert get_subscription_identity(created["id"]) is None
     assert SubscriptionService().get_subscriptions() == []
+
+
+def test_manual_identity_direction_roundtrip(monkeypatch, test_db):
+    _patch_identity_db(monkeypatch, test_db)
+    created = create_subscription_identity(
+        {
+            "counterpartyName": "Arbeitgeber",
+            "amount": 2500.0,
+            "manual": True,
+            "frequency": "MONTHLY",
+            "anchorTransactionId": 7,
+            "direction": "income",
+        }
+    )
+    assert created["direction"] == "income"
+
+    updated = update_subscription_identity(created["id"], {"direction": "expense"})
+    assert updated["direction"] == "expense"
+
+    with pytest.raises(ValueError):
+        update_subscription_identity(created["id"], {"direction": "both"})
+    with pytest.raises(ValueError):
+        create_subscription_identity(
+            {"counterpartyName": "X", "amount": 1.0, "direction": "both"}
+        )
+
+
+def test_upsert_preserves_direction_when_omitted(monkeypatch, test_db):
+    _patch_identity_db(monkeypatch, test_db)
+    created = create_subscription_identity(
+        {
+            "counterpartyName": "Arbeitgeber",
+            "amount": 2500.0,
+            "manual": True,
+            "direction": "income",
+        }
+    )
+    create_subscription_identity(
+        {"counterpartyName": "Arbeitgeber", "amount": 2500.0, "dismissed": True}
+    )
+    row = get_subscription_identity(created["id"])
+    assert row["direction"] == "income"
+    assert row["dismissed"] is True

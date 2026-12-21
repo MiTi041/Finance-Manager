@@ -418,6 +418,7 @@ def create_subscription_identities_table(connection: sqlite3.Connection) -> None
             manual INTEGER NOT NULL DEFAULT 0,
             frequency TEXT,
             anchor_transaction_id INTEGER,
+            direction TEXT,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             FOREIGN KEY (f_zahlungspartner_id) REFERENCES zahlungspartner (id) ON DELETE SET NULL,
@@ -593,7 +594,12 @@ def migrate_subscription_identities(connection: sqlite3.Connection) -> None:
             "manual": "INTEGER NOT NULL DEFAULT 0",
             "frequency": "TEXT",
             "anchor_transaction_id": "INTEGER",
+            "direction": "TEXT",
         },
+    )
+    connection.execute(
+        "UPDATE subscription_identities SET direction = 'expense' "
+        "WHERE manual = 1 AND direction IS NULL"
     )
 
 

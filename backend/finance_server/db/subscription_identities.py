@@ -17,6 +17,7 @@ def _serialize_row(row: Any) -> dict[str, Any]:
         "manual": bool(row["manual"]),
         "frequency": row["frequency"],
         "anchorTransactionId": row["anchor_transaction_id"],
+        "direction": row["direction"],
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
@@ -24,10 +25,12 @@ def _serialize_row(row: Any) -> dict[str, Any]:
 
 _IDENTITY_COLUMNS = (
     "id, counterparty_name, amount, display_name, f_zahlungspartner_id, "
-    "dismissed, ended, manual, frequency, anchor_transaction_id, created_at, updated_at"
+    "dismissed, ended, manual, frequency, anchor_transaction_id, direction, "
+    "created_at, updated_at"
 )
 
 ALLOWED_FREQUENCIES = {"MONTHLY", "SEMI_ANNUAL", "ANNUAL"}
+ALLOWED_DIRECTIONS = {"expense", "income"}
 
 
 def _validate_frequency(value: Any) -> str | None:
@@ -35,6 +38,14 @@ def _validate_frequency(value: Any) -> str | None:
         return None
     if not isinstance(value, str) or value not in ALLOWED_FREQUENCIES:
         raise ValueError("Ungültige Frequenz.")
+    return value
+
+
+def _validate_direction(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or value not in ALLOWED_DIRECTIONS:
+        raise ValueError("Ungültige Richtung.")
     return value
 
 
@@ -103,14 +114,15 @@ def create_subscription_identity(payload: dict[str, Any]) -> dict[str, Any]:
     manual = bool(payload.get("manual", False))
     frequency = _validate_frequency(payload.get("frequency"))
     anchor_transaction_id = payload.get("anchorTransactionId")
+    direction = _validate_direction(payload.get("direction"))
 
     with get_connection() as connection:
         connection.execute(
             """
             INSERT INTO subscription_identities
                 (counterparty_name, amount, display_name, f_zahlungspartner_id,
-                 dismissed, ended, manual, frequency, anchor_transaction_id)
-            VALUES (?, ?, COALESCE(?, ?), ?, ?, ?, ?, ?, ?)
+                 dismissed, ended, manual, frequency, anchor_transaction_id, direction)
+            VALUES (?, ?, COALESCE(?, ?), ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(counterparty_name, amount) DO UPDATE SET
                 display_name = COALESCE(?, subscription_identities.display_name),
                 f_zahlungspartner_id = COALESCE(
@@ -128,6 +140,10 @@ def create_subscription_identity(payload: dict[str, Any]) -> dict[str, Any]:
                     excluded.anchor_transaction_id,
                     subscription_identities.anchor_transaction_id
                 ),
+                direction = COALESCE(
+                    excluded.direction,
+                    subscription_identities.direction
+                ),
                 updated_at = CURRENT_TIMESTAMP
             """,
             (
@@ -141,6 +157,7 @@ def create_subscription_identity(payload: dict[str, Any]) -> dict[str, Any]:
                 1 if manual else 0,
                 frequency,
                 anchor_transaction_id,
+                direction,
                 display_name_param,
             ),
         )
@@ -191,6 +208,11 @@ def update_subscription_identity(
     if "anchorTransactionId" in payload:
         fields.append("anchor_transaction_id = ?")
         params.append(payload["anchorTransactionId"])
+
+    if "direction" in payload:
+        direction = _validate_direction(payload["direction"])
+        fields.append("direction = ?")
+        params.append(direction)
 
     if not fields:
         return current
