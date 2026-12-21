@@ -14,6 +14,9 @@ def _serialize_row(row: Any) -> dict[str, Any]:
         "zahlungspartnerId": row["f_zahlungspartner_id"],
         "dismissed": bool(row["dismissed"]),
         "ended": bool(row["ended"]),
+        "manual": bool(row["manual"]),
+        "frequency": row["frequency"],
+        "anchorTransactionId": row["anchor_transaction_id"],
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
     }
@@ -21,8 +24,18 @@ def _serialize_row(row: Any) -> dict[str, Any]:
 
 _IDENTITY_COLUMNS = (
     "id, counterparty_name, amount, display_name, f_zahlungspartner_id, "
-    "dismissed, ended, created_at, updated_at"
+    "dismissed, ended, manual, frequency, anchor_transaction_id, created_at, updated_at"
 )
+
+ALLOWED_FREQUENCIES = {"MONTHLY", "SEMI_ANNUAL", "ANNUAL"}
+
+
+def _validate_frequency(value: Any) -> str | None:
+    if value is None:
+        return None
+    if value not in ALLOWED_FREQUENCIES:
+        raise ValueError("Ungültige Frequenz.")
+    return cast(str, value)
 
 
 def list_subscription_identities() -> list[dict[str, Any]]:
@@ -83,31 +96,43 @@ def create_subscription_identity(payload: dict[str, Any]) -> dict[str, Any]:
     if amount is None:
         raise ValueError("amount ist erforderlich.")
 
-    display_name = (payload.get("displayName") or "").strip() or counterparty_name
+    display_name_param = (payload.get("displayName") or "").strip() or None
     zahlungspartner_id = payload.get("zahlungspartnerId")
     dismissed = bool(payload.get("dismissed", False))
     ended = bool(payload.get("ended", False))
+    manual = bool(payload.get("manual", False))
+    frequency = _validate_frequency(payload.get("frequency"))
+    anchor_transaction_id = payload.get("anchorTransactionId")
 
     with get_connection() as connection:
         connection.execute(
             """
             INSERT INTO subscription_identities
-                (counterparty_name, amount, display_name, f_zahlungspartner_id, dismissed, ended)
-            VALUES (?, ?, ?, ?, ?, ?)
+                (counterparty_name, amount, display_name, f_zahlungspartner_id,
+                 dismissed, ended, manual, frequency, anchor_transaction_id)
+            VALUES (?, ?, COALESCE(?, ?), ?, ?, ?, ?, ?, ?)
             ON CONFLICT(counterparty_name, amount) DO UPDATE SET
-                display_name = COALESCE(excluded.display_name, subscription_identities.display_name),
-                f_zahlungspartner_id = excluded.f_zahlungspartner_id,
+                display_name = COALESCE(?, subscription_identities.display_name),
+                f_zahlungspartner_id = COALESCE(excluded.f_zahlungspartner_id, subscription_identities.f_zahlungspartner_id),
                 dismissed = excluded.dismissed,
                 ended = excluded.ended,
+                manual = CASE WHEN subscription_identities.manual = 1 OR excluded.manual = 1 THEN 1 ELSE 0 END,
+                frequency = COALESCE(excluded.frequency, subscription_identities.frequency),
+                anchor_transaction_id = COALESCE(excluded.anchor_transaction_id, subscription_identities.anchor_transaction_id),
                 updated_at = CURRENT_TIMESTAMP
             """,
             (
                 counterparty_name,
                 amount,
-                display_name,
+                display_name_param,
+                counterparty_name,
                 zahlungspartner_id,
                 1 if dismissed else 0,
                 1 if ended else 0,
+                1 if manual else 0,
+                frequency,
+                anchor_transaction_id,
+                display_name_param,
             ),
         )
 
@@ -144,6 +169,19 @@ def update_subscription_identity(
     if "ended" in payload:
         fields.append("ended = ?")
         params.append(1 if payload["ended"] else 0)
+
+    if "manual" in payload:
+        fields.append("manual = ?")
+        params.append(1 if payload["manual"] else 0)
+
+    if "frequency" in payload:
+        frequency = _validate_frequency(payload["frequency"])
+        fields.append("frequency = ?")
+        params.append(frequency)
+
+    if "anchorTransactionId" in payload:
+        fields.append("anchor_transaction_id = ?")
+        params.append(payload["anchorTransactionId"])
 
     if not fields:
         return current
