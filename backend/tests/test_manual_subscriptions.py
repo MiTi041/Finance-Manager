@@ -305,6 +305,19 @@ def test_manual_subscriptions_do_not_double_count(monkeypatch, test_db):
     assert all_ids.count(tx) == 1
 
 
+def test_manual_subscription_uses_display_name_over_resolved_partner(monkeypatch, test_db):
+    _patch_service(monkeypatch, test_db)
+    test_db.execute("INSERT INTO zahlungspartner (name) VALUES ('Gym')")
+    test_db.commit()
+    tx_id = _insert_tx(test_db, name="Gym", amount=-25.0)
+    service = SubscriptionService()
+    service.create_manual_subscription(tx_id, display_name="Fitnessstudio")
+    sub = service.get_subscriptions()[0]
+    assert sub["name"] == "Fitnessstudio"
+    assert sub["_counterpartyName"] == "Gym"
+    assert sub["datenbankName"] == ""
+
+
 def test_api_create_manual_subscription(monkeypatch, test_db):
     _patch_service(monkeypatch, test_db)
     tx_id = _insert_tx(test_db, name="Gym", amount=-25.0)
@@ -330,6 +343,11 @@ def test_api_create_manual_subscription_errors(monkeypatch, test_db):
     with pytest.raises(HTTPException) as err:
         create_manual_subscription(
             {"transactionId": expense, "frequency": "DAILY"}, service=SubscriptionService()
+        )
+    assert err.value.status_code == 400
+    with pytest.raises(HTTPException) as err:
+        create_manual_subscription(
+            {"transactionId": expense, "frequency": ["MONTHLY"]}, service=SubscriptionService()
         )
     assert err.value.status_code == 400
 

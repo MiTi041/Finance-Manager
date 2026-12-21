@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import Any
 
 from finance_server.core.database import get_connection
 
@@ -33,9 +33,9 @@ ALLOWED_FREQUENCIES = {"MONTHLY", "SEMI_ANNUAL", "ANNUAL"}
 def _validate_frequency(value: Any) -> str | None:
     if value is None:
         return None
-    if value not in ALLOWED_FREQUENCIES:
+    if not isinstance(value, str) or value not in ALLOWED_FREQUENCIES:
         raise ValueError("Ungültige Frequenz.")
-    return cast(str, value)
+    return value
 
 
 def list_subscription_identities() -> list[dict[str, Any]]:

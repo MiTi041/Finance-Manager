@@ -713,22 +713,14 @@ class SubscriptionService:
                 category_names.get(category_id) if category_id is not None else None
             )
 
-            zp = None
             identity_zp_id = identity["f_zahlungspartner_id"]
+            zp = None
             if identity_zp_id is not None:
                 zp = next(
                     (k for k in all_zahlungspartner if k["id"] == identity_zp_id),
                     None,
                 )
-            if zp is None:
-                zp = matched_sorted[0].get("_zahlungspartner")
-
-            if zp and zp.get("name"):
-                sub_name = zp["name"]
-            elif identity["display_name"]:
-                sub_name = identity["display_name"]
-            else:
-                sub_name = cp
+            transaction_zp = matched_sorted[0].get("_zahlungspartner")
 
             sub_logo = None
             sub_datenbank = ""
@@ -736,7 +728,9 @@ class SubscriptionService:
             sub_logo_padding = True
             sub_is_company = True
             sub_recipient_id = None
-            if zp:
+
+            if zp is not None:
+                sub_name = zp["name"]
                 sub_logo = resolve_zahlungspartner_logo(
                     zp["id"],
                     zp["website"],
@@ -748,6 +742,24 @@ class SubscriptionService:
                 sub_logo_padding = zp["logo_padding"]
                 sub_is_company = zp["is_company"]
                 sub_recipient_id = zp["id"]
+            elif identity["display_name"]:
+                sub_name = identity["display_name"]
+                sub_recipient_id = transaction_zp["id"] if transaction_zp else None
+            elif transaction_zp and transaction_zp.get("name"):
+                sub_name = transaction_zp["name"]
+                sub_logo = resolve_zahlungspartner_logo(
+                    transaction_zp["id"],
+                    transaction_zp["website"],
+                    transaction_zp["logo_url"],
+                    transaction_zp["local_logo_path"],
+                )
+                sub_datenbank = transaction_zp["name"] or ""
+                sub_logo_background = transaction_zp["logo_background"]
+                sub_logo_padding = transaction_zp["logo_padding"]
+                sub_is_company = transaction_zp["is_company"]
+                sub_recipient_id = transaction_zp["id"]
+            else:
+                sub_name = cp
 
             manual_sub: dict[str, Any] = {
                 "name": sub_name,
@@ -951,7 +963,7 @@ class SubscriptionService:
             raise ValueError("Nur Ausgaben können als Abo markiert werden.")
 
         resolved_frequency = FREQUENCY_MONTHLY if frequency is None else frequency
-        if resolved_frequency not in FREQUENCY_LABELS:
+        if not isinstance(resolved_frequency, str) or resolved_frequency not in FREQUENCY_LABELS:
             raise ValueError("Ungültige Frequenz.")
 
         iban_to_zahlungspartner, all_zahlungspartner = _load_enrichment_data()
@@ -988,6 +1000,7 @@ class SubscriptionService:
             }
             if display_name is not None:
                 update_payload["displayName"] = display_name
+                update_payload["zahlungspartnerId"] = None
             return update_subscription_identity(existing["id"], update_payload)
 
         return create_subscription_identity(
@@ -995,7 +1008,7 @@ class SubscriptionService:
                 "counterpartyName": enriched_name,
                 "amount": amount_abs,
                 "displayName": display_name,
-                "zahlungspartnerId": zahlungspartner["id"] if zahlungspartner else None,
+                "zahlungspartnerId": None,
                 "dismissed": False,
                 "ended": False,
                 "manual": True,
